@@ -20,6 +20,7 @@ export function parseListing(html: string, pageUrl: string): Listing {
   const priceSpec = asRecord(offer?.priceSpecification);
   const brand = asRecord(product?.brand);
   const crumbs = namesFromBreadcrumbs(nodes, pageUrl);
+  const rangePrice = priceFromRange(business?.priceRange);
 
   const locality =
     text(address?.addressLocality) ??
@@ -31,12 +32,12 @@ export function parseListing(html: string, pageUrl: string): Listing {
   const price =
     inr(offer?.price) ??
     inr(priceSpec?.price) ??
-    priceFromRange(business?.priceRange).price ??
+    rangePrice.price ??
     priceFromDom($).price;
   const priceType =
+    rangePrice.priceType ??
     unitLabel(priceSpec?.unitText) ??
     unitLabel(priceSpec?.unitCode) ??
-    priceFromRange(business?.priceRange).priceType ??
     priceFromDom($).priceType;
   const openingHours =
     openingHoursFromFaq(nodes) ??
@@ -52,14 +53,17 @@ export function parseListing(html: string, pageUrl: string): Listing {
     text($("h1").first().text()) ??
     meta($, "og:title");
 
+  const galleryPhotos = domImageUrls($, ".pg--grid, .imgSlider");
+  const pagePhotos = galleryPhotos.length
+    ? galleryPhotos
+    : [...domImageUrls($), ...cdnUrlsFromHtml(html)];
   const photos = collectPhotos(
     [
       ...imageValues(business?.image),
       ...imageValues(product?.image),
       ...metaContents($, "og:image"),
       ...metaContents($, "twitter:image"),
-      ...domImageUrls($),
-      ...cdnUrlsFromHtml(html),
+      ...pagePhotos,
     ],
     pageUrl,
   );
@@ -83,9 +87,17 @@ export function parseListing(html: string, pageUrl: string): Listing {
 }
 
 function openingHoursFromFaq(nodes: Record<string, unknown>[]): string | null {
-  const answer = faqAnswer(nodes, /opening hours|hours.*open|when.*open/i);
+  const answer = faqAnswer(
+    nodes,
+    /opening hours|hours.*(?:open|operation)|when.*open/i,
+  );
   if (!answer) return null;
-  return clean(answer.replace(/^[^.]{1,100}\bis open(?:ing)?\s+/i, "").replace(/\.$/, ""));
+  return clean(
+    answer
+      .replace(/^.*?\b(?:opening|operating)\s+hours?\s+(?:are|is)\s+/i, "")
+      .replace(/^.*?\bis open(?:ing)?\s+/i, "")
+      .replace(/\.$/, ""),
+  );
 }
 
 function openingHoursFromSpecification(value: unknown): string | null {
@@ -300,9 +312,12 @@ function amenitiesFromDom($: cheerio.CheerioAPI): string[] {
   return amenities.slice(0, 40);
 }
 
-function domImageUrls($: cheerio.CheerioAPI): string[] {
+function domImageUrls(
+  $: cheerio.CheerioAPI,
+  scope = "body",
+): string[] {
   const urls: string[] = [];
-  $("img, source").each((_, element) => {
+  $(scope).find("img, source").each((_, element) => {
     for (const attribute of ["src", "data-src", "srcset"]) {
       const value = $(element).attr(attribute);
       if (!value) continue;
@@ -353,12 +368,17 @@ function priceFromRange(value: unknown): {
 } {
   const raw = text(value);
   if (!raw) return { price: null, priceType: null };
-  const match = raw.match(/₹\s*([\d,]+(?:\.\d+)?)(?:\s*\/\s*(day|hour|week|month|year))?/i);
+  const match = raw.match(
+    /₹\s*([\d,]+(?:\.\d+)?)(?:\s*\/\s*(seat)\s*\/\s*(day|hour|week|month|year)|\s*\/\s*(day|hour|week|month|year))?/i,
+  );
   if (!match) return { price: null, priceType: null };
   const amount = Number(match[1].replace(/,/g, ""));
+  const unit = match[3] ?? match[4];
   return {
     price: Number.isFinite(amount) && amount > 0 ? `₹${match[1].replace(/,/g, "")}` : null,
-    priceType: match[2] ? UNIT_LABELS[match[2].toUpperCase()] ?? null : null,
+    priceType: unit
+      ? `${match[2] ? "per seat " : ""}${UNIT_LABELS[unit.toUpperCase()]}`
+      : null,
   };
 }
 

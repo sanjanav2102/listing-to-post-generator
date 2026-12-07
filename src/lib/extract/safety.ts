@@ -2,7 +2,11 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 const ALLOWED_HOSTS = new Set(["gofloaters.com", "www.gofloaters.com"]);
-const LISTING_PATH = /^\/coworking-space\/gooffice-\d+-[a-z0-9-]+\/?$/i;
+const LISTING_PATHS = [
+  /^\/coworking-space\/gooffice-\d+-[a-z0-9-]+\/?$/i,
+  /^\/meeting-space\/gospace-\d+-[a-z0-9-]+\/?$/i,
+  /^\/office-space\/gooffice-\d+-[a-z0-9-]+\/?$/i,
+];
 
 export class ListingRequestError extends Error {
   constructor(message: string) {
@@ -88,9 +92,9 @@ function assertListingShape(url: URL): void {
   if (url.pathname === "/" || url.pathname === "") {
     throw new ListingRequestError("Homepage URLs are not listings.");
   }
-  if (!LISTING_PATH.test(url.pathname)) {
+  if (!LISTING_PATHS.some((path) => path.test(url.pathname))) {
     throw new ListingRequestError(
-      "Only individual coworking listing URLs are accepted.",
+      "Only individual GoFloaters coworking, meeting-space, or office-space listing URLs are accepted.",
     );
   }
 }

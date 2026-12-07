@@ -55,7 +55,7 @@ export function ExtractForm({ slots, onUrlChange, onContinue }: ExtractFormProps
             <div>
               <h2 className="text-lg font-bold text-slate-900">Listing URLs</h2>
               <p className="mt-1 text-sm text-slate-500">
-                Use individual workspace pages, not search or directory links.
+                Use individual coworking, meeting-space, or office-space pages, not search or directory links.
               </p>
             </div>
           </div>
@@ -78,7 +78,7 @@ export function ExtractForm({ slots, onUrlChange, onContinue }: ExtractFormProps
                   value={slot.url}
                   onChange={(event) => onUrlChange(index, event.target.value)}
                   inputMode="url"
-                  placeholder="https://gofloaters.com/coworking-space/..."
+                  placeholder="Individual GoFloaters listing URL"
                   aria-label={`GoFloaters listing URL ${index + 1}`}
                   aria-required={index < 3}
                   className="w-full rounded-xl border bg-white px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-amber-400 focus:ring-4 focus:ring-amber-100"
