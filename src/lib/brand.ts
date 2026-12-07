@@ -38,6 +38,11 @@ export const brand = {
     light: "#F8F9FA",
     dark: "#343A40",
   },
+  ui: {
+    navy: "#10182D",
+    teal: "#17859B",
+    border: "#E6EAF0",
+  },
   fonts: {
     primary: "DM Sans",
     secondary: "Inter",
@@ -95,5 +100,8 @@ export function brandCssVariables(): Record<`--${string}`, string> {
     "--gf-muted": brand.colors.muted,
     "--gf-light": brand.colors.light,
     "--gf-dark": brand.colors.dark,
+    "--gf-navy": brand.ui.navy,
+    "--gf-teal": brand.ui.teal,
+    "--gf-border": brand.ui.border,
   };
 }

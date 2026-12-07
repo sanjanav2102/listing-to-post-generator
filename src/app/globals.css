@@ -9,6 +9,9 @@
   --gf-light: #f8f9fa;
   --gf-dark: #343a40;
   --gf-font: "DM Sans";
+  --gf-navy: #10182d;
+  --gf-teal: #17859b;
+  --gf-border: #e6eaf0;
 }
 
 @theme inline {
@@ -22,4 +25,24 @@ body {
   background: var(--gf-light);
   color: var(--gf-text);
   font-family: var(--font-dm-sans), var(--gf-font), sans-serif;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+::selection {
+  background: var(--gf-primary);
+  color: var(--gf-navy);
 }

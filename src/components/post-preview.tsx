@@ -1,187 +1,241 @@
-"use client";
 
-import { brand, designFontIds, designLayoutIds, designThemeIds } from "@/lib/brand";
+
+import { forwardRef } from "react";
+import { brand } from "@/lib/brand";
 import type { Listing } from "@/types/listing";
 import type { PostDesign } from "@/types/generation";
 
 interface PostPreviewProps {
   listing: Listing;
   design: PostDesign;
-  generatedImage?: { data: string; mimeType: string };
-  onChange: <K extends keyof PostDesign>(field: K, value: PostDesign[K]) => void;
+  imageSource?: string;
 }
 
-export function PostPreview({
-  listing,
-  design,
-  generatedImage,
-  onChange,
-}: PostPreviewProps) {
-  const theme = brand.themes[design.theme];
-  const originalPhoto = listing.photos[design.selectedPhotoIndex];
-  const image = generatedImage
-    ? `data:${generatedImage.mimeType};base64,${generatedImage.data}`
-    : originalPhoto;
-  const fontFamily =
-    design.font === "Inter"
-      ? "var(--font-inter), Inter, sans-serif"
-      : "var(--font-dm-sans), DM Sans, sans-serif";
+export const PostPreview = forwardRef<HTMLDivElement, PostPreviewProps>(
+  function PostPreview({ listing, design, imageSource }, ref) {
+    const theme = brand.themes[design.theme];
+    const fullPhoto = design.layout === "photo-focused";
+    const accentText =
+      theme.accent.toLowerCase() === brand.colors.primary.toLowerCase()
+        ? brand.colors.secondary
+        : brand.colors.background;
+    const headlineSize =
+      design.headline.length > 72 ? 46 : design.headline.length > 46 ? 56 : 70;
+    const captionSize =
+      design.caption.length > 300
+        ? 24
+        : design.caption.length > 180
+          ? 28
+          : design.caption.length > 100
+            ? 34
+            : 40;
+    const fontFamily =
+      design.font === "Inter"
+        ? "var(--font-inter), Inter, sans-serif"
+        : "var(--font-dm-sans), DM Sans, sans-serif";
+    const location = [listing.locality, listing.city].filter(Boolean).join(" · ");
+    const amenities = listing.amenities.slice(0, 3);
 
-  return (
-    <article className="space-y-4 rounded-2xl bg-white p-4 shadow-sm">
+    return (
       <div
-        className="relative isolate overflow-hidden rounded-xl"
+        ref={ref}
+        data-post-renderer
+        role="img"
+        aria-label={`${design.headline} social post for ${listing.name ?? "GoFloaters workspace"}`}
+        className="relative isolate overflow-hidden"
         style={{
-          aspectRatio: "1 / 1",
+          width: 1080,
+          height: 1080,
           background: theme.background,
           color: theme.foreground,
           fontFamily,
         }}
-        aria-label={`${design.layout} post preview for ${listing.name ?? "workspace"}`}
       >
-        {image ? (
+        {imageSource ? (
           <img
-            src={image}
-            alt={listing.name ?? "Workspace"}
-            className="absolute inset-0 -z-10 h-full w-full object-cover"
+            src={imageSource}
+            alt=""
+            draggable={false}
+            className="absolute left-0 top-0 w-full object-cover"
+            style={{
+              height: fullPhoto ? "100%" : "51%",
+              objectPosition: "center",
+            }}
           />
         ) : null}
-        <div
-          className="absolute inset-0 -z-10"
-          style={{
-            background:
-              design.layout === "minimal"
-                ? "linear-gradient(180deg, transparent 30%, rgba(0,0,0,.76) 100%)"
-                : design.layout === "bold"
-                  ? "linear-gradient(135deg, rgba(0,0,0,.12), rgba(0,0,0,.78))"
-                  : "linear-gradient(180deg, transparent 42%, rgba(0,0,0,.7) 100%)",
-          }}
-        />
-        <div className="flex h-full flex-col justify-between p-5 text-white">
-          <div className="flex items-start justify-between gap-2">
-            <img
-              src={brand.logo.path}
-              alt={brand.logo.alt}
-              className="h-8 w-auto rounded bg-white/90 p-1"
-            />
-            {listing.price ? (
-              <span
-                className="rounded-full px-3 py-1 text-xs font-bold"
-                style={{ background: theme.accent, color: theme.headline }}
-              >
-                {listing.price}
-                {listing.priceType ? ` ${listing.priceType}` : ""}
-              </span>
-            ) : null}
-          </div>
-
+        {fullPhoto ? (
           <div
-            className="space-y-2"
-            style={
-              design.layout === "bold"
-                ? {
-                    borderLeft: `5px solid ${theme.accent}`,
-                    paddingLeft: 12,
-                  }
-                : undefined
-            }
+            className="absolute inset-0"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(16,24,45,.18) 8%, rgba(16,24,45,.18) 36%, rgba(16,24,45,.93) 100%)",
+            }}
+            aria-hidden="true"
+          />
+        ) : imageSource ? (
+          <div
+            className="absolute left-0 top-0 h-[51%] w-full"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(16,24,45,.05) 50%, rgba(16,24,45,.58) 100%)",
+            }}
+            aria-hidden="true"
+          />
+        ) : (
+          <div
+            className="absolute left-0 top-0 h-[51%] w-full"
+            style={{
+              background: theme.id === "golden" ? "#F4BD49" : brand.colors.light,
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        <div className="absolute left-[5.2%] top-[4.8%] flex h-[7%] items-center rounded-full bg-white px-5 shadow-sm">
+          <img src={brand.logo.path} alt={brand.logo.alt} className="h-[66%] w-auto" />
+        </div>
+        {listing.price ? (
+          <div
+            className="absolute right-[5.2%] top-[5.1%] max-w-[43%] rounded-full px-6 py-3 text-center font-bold shadow-sm"
+            style={{
+              background: theme.accent,
+              color: accentText,
+              fontSize: 24,
+              lineHeight: 1.2,
+              overflowWrap: "anywhere",
+            }}
           >
-            <p className="text-xs font-semibold uppercase tracking-widest">
-              {[listing.locality, listing.city].filter(Boolean).join(" · ")}
-            </p>
-            <h3 className="text-2xl leading-tight font-bold">{design.headline}</h3>
-            <p className="line-clamp-3 text-sm">{design.caption}</p>
-            <span
-              className="inline-flex rounded-full px-4 py-2 text-xs font-bold"
-              style={{ background: theme.accent, color: theme.headline }}
+            {listing.price}
+            {listing.priceType ? ` ${listing.priceType}` : ""}
+          </div>
+        ) : null}
+
+        {design.layout === "bold" ? (
+          <div
+            className="absolute bottom-0 left-0 top-[51%] w-[1.4%]"
+            style={{ background: theme.accent }}
+            aria-hidden="true"
+          />
+        ) : null}
+
+        <div
+          className="absolute bottom-0 left-0 right-0 flex flex-col justify-end"
+          style={{
+            top: fullPhoto ? "45%" : "49%",
+            padding: "0 5.2% 5%",
+            color: fullPhoto ? "#FFFFFF" : theme.foreground,
+          }}
+        >
+          <div className="space-y-3">
+            {location ? (
+              <p
+                className="font-bold uppercase tracking-[0.16em]"
+                style={{
+                  fontSize: 22,
+                  lineHeight: 1.25,
+                  color: fullPhoto ? theme.accent : theme.muted,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {location}
+              </p>
+            ) : null}
+            {listing.name ? (
+              <p
+                className="font-semibold"
+                style={{
+                  fontSize: 25,
+                  lineHeight: 1.2,
+                  color: fullPhoto ? "rgba(255,255,255,.82)" : theme.muted,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {listing.name}
+              </p>
+            ) : null}
+            <h2
+              className="font-extrabold tracking-tight"
+              style={{
+                color: fullPhoto ? "#FFFFFF" : theme.headline,
+                fontSize: headlineSize,
+                lineHeight: 1.04,
+                overflowWrap: "anywhere",
+              }}
             >
-              {design.cta}
-            </span>
+              {design.headline}
+            </h2>
+            <p
+              className="font-medium"
+              style={{
+                color: fullPhoto ? "rgba(255,255,255,.94)" : theme.foreground,
+                fontSize: captionSize,
+                lineHeight: 1.25,
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {design.caption}
+            </p>
+            {amenities.length ? (
+              <div className="flex flex-wrap gap-2">
+                {amenities.map((amenity) => (
+                  <span
+                    key={amenity}
+                    aria-label={amenity}
+                    className="shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 font-semibold"
+                    style={{
+                      borderColor: fullPhoto ? "rgba(255,255,255,.45)" : `${theme.foreground}35`,
+                      background: fullPhoto ? "rgba(255,255,255,.12)" : `${theme.background}CC`,
+                      color: fullPhoto ? "#FFFFFF" : theme.foreground,
+                      fontSize: 18,
+                      lineHeight: 1.2,
+                    }}
+                  >
+                    {amenity.length > 26 ? `${amenity.slice(0, 23)}…` : amenity}
+                  </span>
+                ))}
+                {listing.amenities.length > amenities.length ? (
+                  <span
+                    className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-sm font-semibold"
+                    style={{
+                      color: fullPhoto ? "#FFFFFF" : theme.muted,
+                      background: fullPhoto ? "rgba(255,255,255,.12)" : `${theme.background}CC`,
+                    }}
+                  >
+                    +{listing.amenities.length - amenities.length} more
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="flex items-center justify-between gap-4 pt-1">
+              <span
+                className="inline-flex max-w-[78%] items-center justify-center rounded-full px-7 py-4 text-center font-bold"
+                style={{
+                  background: theme.accent,
+                  color: accentText,
+                  fontSize: 25,
+                  lineHeight: 1.15,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {design.cta}
+              </span>
+              <span
+                className="max-w-[35%] text-right font-semibold"
+                style={{
+                  color: fullPhoto ? "rgba(255,255,255,.78)" : theme.muted,
+                  fontSize: 17,
+                  lineHeight: 1.2,
+                }}
+              >
+                {brand.name}
+              </span>
+            </div>
           </div>
         </div>
       </div>
+    );
+  },
+);
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-sm font-medium">
-          Headline
-          <input
-            value={design.headline}
-            maxLength={100}
-            onChange={(event) => onChange("headline", event.target.value)}
-            className="w-full rounded-lg border px-3 py-2 font-normal"
-          />
-        </label>
-        <label className="space-y-1 text-sm font-medium">
-          CTA
-          <input
-            value={design.cta}
-            maxLength={80}
-            onChange={(event) => onChange("cta", event.target.value)}
-            className="w-full rounded-lg border px-3 py-2 font-normal"
-          />
-        </label>
-        <label className="space-y-1 text-sm font-medium sm:col-span-2">
-          Caption
-          <textarea
-            value={design.caption}
-            maxLength={500}
-            rows={3}
-            onChange={(event) => onChange("caption", event.target.value)}
-            className="w-full rounded-lg border px-3 py-2 font-normal"
-          />
-        </label>
-        <label className="space-y-1 text-sm font-medium">
-          Layout
-          <select
-            value={design.layout}
-            onChange={(event) =>
-              onChange("layout", event.target.value as PostDesign["layout"])
-            }
-            className="w-full rounded-lg border px-3 py-2 font-normal"
-          >
-            {designLayoutIds.map((layout) => (
-              <option key={layout} value={layout}>
-                {layout}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="space-y-1 text-sm font-medium">
-          Theme
-          <select
-            value={design.theme}
-            onChange={(event) =>
-              onChange("theme", event.target.value as PostDesign["theme"])
-            }
-            className="w-full rounded-lg border px-3 py-2 font-normal"
-          >
-            {designThemeIds.map((themeId) => (
-              <option key={themeId} value={themeId}>
-                {brand.themes[themeId].label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="space-y-1 text-sm font-medium">
-          Font
-          <select
-            value={design.font}
-            onChange={(event) =>
-              onChange("font", event.target.value as PostDesign["font"])
-            }
-            className="w-full rounded-lg border px-3 py-2 font-normal"
-          >
-            {designFontIds.map((font) => (
-              <option key={font} value={font}>
-                {font}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <p className="text-xs text-gray-500">
-        {design.hashtags.join(" ")}
-      </p>
-    </article>
-  );
-}
+PostPreview.displayName = "PostPreview";

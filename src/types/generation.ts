@@ -21,6 +21,8 @@ export interface ChannelCaptions {
   linkedin: string;
 }
 
+export type GenerationMode = "smart-design" | "ai-creative";
+
 export interface SmartDesignResponse {
   provider: "smart-design";
   model: string;

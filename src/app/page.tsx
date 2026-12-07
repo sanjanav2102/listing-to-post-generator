@@ -1,10 +1,5 @@
-import { AppShell } from "@/components/app-shell";
-import { ExtractForm } from "@/components/extract-form";
+import { StudioDashboard } from "@/components/studio-dashboard";
 
 export default function Home() {
-  return (
-    <AppShell>
-      <ExtractForm />
-    </AppShell>
-  );
+  return <StudioDashboard />;
 }

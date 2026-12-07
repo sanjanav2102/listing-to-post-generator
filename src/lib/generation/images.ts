@@ -21,7 +21,7 @@ export interface RepresentativePhoto {
 }
 
 export async function fetchRepresentativePhoto(
-  listing: Listing,
+  listing: Pick<Listing, "id" | "sourceUrl" | "photos">,
   photoIndex = 0,
 ): Promise<RepresentativePhoto | null> {
   if (!listing.photos.length) return null;

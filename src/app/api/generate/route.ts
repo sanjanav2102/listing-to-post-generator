@@ -10,6 +10,15 @@ import { generateRequestSchema } from "@/lib/generation/validation";
 
 const MAX_REQUEST_BYTES = 250_000;
 
+export async function GET() {
+  await connection();
+  const config = getGenerationConfig();
+  return NextResponse.json({
+    smartDesignAvailable: Boolean(config.apiKey),
+    aiCreativeAvailable: Boolean(config.apiKey && config.paidImageEnabled),
+  });
+}
+
 export async function POST(request: Request) {
   await connection();
 
