@@ -46,6 +46,8 @@ async function extractOne(url: URL): Promise<ListingExtractionResult> {
         listing.locality ||
         listing.city ||
         listing.price ||
+        listing.openingHours ||
+        listing.seats !== null ||
         listing.amenities.length ||
         listing.photos.length,
     );

@@ -1,28 +1,36 @@
 "use client";
 
-import { useState } from "react";
-import { GenerationStudio } from "@/components/generation-studio";
+import { useState, type FormEvent } from "react";
 import { AppShell } from "@/components/app-shell";
 import { ExtractForm, type ListingSlot } from "@/components/extract-form";
-import type { GenerationMode } from "@/types/generation";
+import { GenerationStudio } from "@/components/generation-studio";
+import { ListingReview } from "@/components/listing-review";
 import type {
   ExtractResponse,
   Listing,
   ListingExtractionResult,
 } from "@/types/listing";
 
+type StudioPage = "urls" | "review" | "generation";
+
 const EMPTY_SLOTS: ListingSlot[] = Array.from({ length: 4 }, () => ({
   url: "",
   status: "idle",
+  selected: true,
 }));
 
 export function StudioDashboard() {
-  const [mode, setMode] = useState<GenerationMode>("smart-design");
+  const [page, setPage] = useState<StudioPage>("urls");
   const [slots, setSlots] = useState<ListingSlot[]>(EMPTY_SLOTS);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [finalized, setFinalized] = useState(false);
 
-  const listings = slots.flatMap((slot) => (slot.listing ? [slot.listing] : []));
+  const selectedListings = slots.flatMap((slot) =>
+    slot.listing && slot.selected !== false
+      ? [{ ...slot.listing, photos: slot.selectedPhotos ?? slot.listing.photos }]
+      : [],
+  );
 
   function updateUrl(index: number, url: string) {
     setSlots((current) =>
@@ -33,24 +41,57 @@ export function StudioDashboard() {
           ...slot,
           url,
           ...(changed
-            ? { status: "idle" as const, listing: undefined, error: undefined }
+            ? {
+                status: "idle" as const,
+                listing: undefined,
+                originalListing: undefined,
+                selectedPhotos: undefined,
+                error: undefined,
+              }
             : {}),
         };
       }),
     );
+    setFinalized(false);
     setError(null);
   }
 
-  function updateListing(updated: Listing) {
+  function continueToReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const urls = slots.map((slot) => slot.url.trim()).filter(Boolean);
+    if (urls.length < 3 || urls.length > 4) {
+      setError("Enter three or four listing URLs to continue.");
+      return;
+    }
+    setError(null);
+    setPage("review");
+  }
+
+  function toggleListing(listingId: string, selected: boolean) {
+    if (finalized) return;
     setSlots((current) =>
       current.map((slot) =>
-        slot.listing?.id === updated.id ? { ...slot, listing: updated } : slot,
+        slot.listing?.id === listingId ? { ...slot, selected } : slot,
       ),
     );
   }
 
-  async function extract(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function applyListingChanges(index: number, listing: Listing, photos: string[]) {
+    setSlots((current) =>
+      current.map((slot, slotIndex) =>
+        slotIndex === index
+          ? {
+              ...slot,
+              listing: { ...listing, photos: [...photos] },
+              selectedPhotos: [...photos],
+            }
+          : slot,
+      ),
+    );
+    setFinalized(false);
+  }
+
+  async function extract() {
     const requestSlots = slots
       .map((slot, index) => ({ slot, index }))
       .filter(({ slot }) => slot.url.trim());
@@ -104,9 +145,12 @@ export function StudioDashboard() {
           const currentSlot = next[slotIndex];
           next[slotIndex] = result.ok
             ? {
-                url: currentSlot.url,
+                ...currentSlot,
                 status: "success",
                 listing: result.listing,
+                originalListing: result.listing,
+                selectedPhotos: [...result.listing.photos],
+                selected: currentSlot.selected ?? true,
               }
             : {
                 ...currentSlot,
@@ -134,22 +178,56 @@ export function StudioDashboard() {
     }
   }
 
+  function resetProject() {
+    if (!window.confirm("Reset this project and clear all listing URLs and edits?")) return;
+    setSlots(EMPTY_SLOTS);
+    setError(null);
+    setFinalized(false);
+    setPage("urls");
+  }
+
+  function returnToReview() {
+    setFinalized(false);
+    setPage("review");
+  }
+
+  if (page === "urls") {
+    return (
+      <ExtractForm
+        slots={slots}
+        onUrlChange={updateUrl}
+        onContinue={continueToReview}
+      />
+    );
+  }
+
+  if (page === "review") {
+    return (
+      <ListingReview
+        slots={slots}
+        loading={loading}
+        error={error}
+        finalized={finalized}
+        onExtract={() => void extract()}
+        onBack={() => {
+          setFinalized(false);
+          setPage("urls");
+        }}
+        onReset={resetProject}
+        onToggleListing={toggleListing}
+        onApplyChanges={applyListingChanges}
+        onFinalize={() => setFinalized(true)}
+        onReopen={() => setFinalized(false)}
+        onGenerate={() => setPage("generation")}
+      />
+    );
+  }
+
   return (
-    <AppShell mode={mode}>
+    <AppShell mode="ai-creative" hideHeader>
       <GenerationStudio
-        listings={listings}
-        mode={mode}
-        onModeChange={setMode}
-        listingPanel={
-          <ExtractForm
-            slots={slots}
-            loading={loading}
-            error={error}
-            onUrlChange={updateUrl}
-            onSubmit={extract}
-            onListingChange={updateListing}
-          />
-        }
+        listings={selectedListings}
+        onBackToReview={returnToReview}
       />
     </AppShell>
   );

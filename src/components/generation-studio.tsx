@@ -1,158 +1,195 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toPng } from "html-to-image";
 import {
   AlertCircle,
-  ArrowDownToLine,
+  ArrowLeft,
   Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
   Download,
   Image as ImageIcon,
+  Link2,
   LoaderCircle,
   Palette,
   RefreshCw,
+  Share2,
   Sparkles,
-  WandSparkles,
 } from "lucide-react";
-import { brand, designFontIds, designLayoutIds, designThemeIds } from "@/lib/brand";
+import {
+  brand,
+  designFontIds,
+  designLayoutIds,
+  designThemeIds,
+} from "@/lib/brand";
 import { createManualDesign } from "@/lib/generation/manual";
+import { MAX_CREATIVE_REFERENCE_IMAGES } from "@/lib/generation/limits";
+import { PostPreview } from "@/components/post-preview";
 import type { Listing } from "@/types/listing";
 import type {
   AICreativeResponse,
   GenerateErrorResponse,
-  GenerationMode,
   PostDesign,
-  SmartDesignResponse,
 } from "@/types/generation";
-import { PostPreview } from "@/components/post-preview";
 
 interface GenerationStudioProps {
   listings: Listing[];
-  listingPanel: ReactNode;
-  mode: GenerationMode;
-  onModeChange: (mode: GenerationMode) => void;
+  onBackToReview: () => void;
 }
 
-type DesignOrigin = "smart-design" | "manual-template";
-
 interface Capabilities {
-  smartDesignAvailable: boolean;
   aiCreativeAvailable: boolean;
 }
 
-interface Slide {
-  listing: Listing;
-  design?: PostDesign;
+type CreativeStatus =
+  | "queued"
+  | "generating"
+  | "complete"
+  | "error"
+  | "not-attempted";
+
+interface CreativeAttemptFailure {
+  code: string;
+  message: string;
 }
 
-const INITIAL_CAPABILITIES: Capabilities = {
-  smartDesignAvailable: false,
-  aiCreativeAvailable: false,
-};
+const INITIAL_CAPABILITIES: Capabilities = { aiCreativeAvailable: false };
+const STOP_BATCH_ERROR_CODES = new Set([
+  "api_key_missing",
+  "api_key_invalid",
+  "provider_access_denied",
+  "paid_generation_disabled",
+  "model_unavailable",
+  "quota_exceeded",
+  "generation_busy",
+  "rate_limited",
+  "provider_request_rejected",
+]);
+const VALID_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
 
 export function GenerationStudio({
   listings,
-  listingPanel,
-  mode,
-  onModeChange,
+  onBackToReview,
 }: GenerationStudioProps) {
-  const [designs, setDesigns] = useState<PostDesign[]>([]);
-  const editedFieldsRef = useRef<Record<string, Partial<PostDesign>>>({});
-  const editedChannelCaptionsRef = useRef<
-    Partial<SmartDesignResponse["channelCaptions"]>
-  >({});
-  const [channelCaptions, setChannelCaptions] =
-    useState<SmartDesignResponse["channelCaptions"] | null>(null);
-  const [preferences, setPreferences] = useState("");
   const [capabilities, setCapabilities] = useState(INITIAL_CAPABILITIES);
   const [checkingCapabilities, setCheckingCapabilities] = useState(true);
   const [capabilityError, setCapabilityError] = useState<string | null>(null);
-  const [slideIndex, setSlideIndex] = useState(0);
-  const [applyStyleToAll, setApplyStyleToAll] = useState(true);
-  const [replaceEdits, setReplaceEdits] = useState(false);
-  const [designOrigins, setDesignOrigins] = useState<Record<string, DesignOrigin>>({});
-  const [smartLoading, setSmartLoading] = useState(false);
-  const [smartError, setSmartError] = useState<string | null>(null);
-  const [smartFallback, setSmartFallback] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(
+    () => new Set(listings.map((listing) => listing.id)),
+  );
+  const [generationSnapshot, setGenerationSnapshot] = useState<Listing[] | null>(
+    null,
+  );
+  const [generationStarted, setGenerationStarted] = useState(false);
+  const [runActive, setRunActive] = useState(false);
+  const [serviceBlocked, setServiceBlocked] = useState(false);
+  const [runMessage, setRunMessage] = useState<string | null>(null);
+  const [designs, setDesigns] = useState<PostDesign[]>([]);
+  const [progress, setProgress] = useState<Record<string, CreativeStatus>>({});
   const [creativeImages, setCreativeImages] = useState<
     Record<string, AICreativeResponse["image"]>
   >({});
-  const [creativeModels, setCreativeModels] = useState<Record<string, string>>({});
-  const [creativePhotoIndexes, setCreativePhotoIndexes] = useState<Record<string, number>>({});
-  const [creativeLoading, setCreativeLoading] = useState<string | null>(null);
-  const [creativeErrors, setCreativeErrors] = useState<Record<string, string>>({});
-  const [photoSources, setPhotoSources] = useState<Record<string, string>>({});
-  const photoSourcesRef = useRef(new Map<string, string>());
-  const photoRequestsRef = useRef(new Map<string, Promise<string>>());
-  const [photoErrors, setPhotoErrors] = useState<Record<string, string>>({});
-  const [photoLoadingKey, setPhotoLoadingKey] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<"current" | "all" | null>(null);
+  const [creativeModels, setCreativeModels] = useState<Record<string, string>>(
+    {},
+  );
+  const [creativeErrors, setCreativeErrors] = useState<Record<string, string>>(
+    {},
+  );
+  const [creativeErrorCodes, setCreativeErrorCodes] = useState<
+    Record<string, string>
+  >({});
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [applyStyleToAll, setApplyStyleToAll] = useState(false);
+  const [selectedPosterIds, setSelectedPosterIds] = useState(
+    () => new Set(listings.map((listing) => listing.id)),
+  );
+  const [exporting, setExporting] = useState<
+    "current" | "selected" | "all" | "share" | null
+  >(null);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
-  const [copyMessage, setCopyMessage] = useState<string | null>(null);
-  const [captionError, setCaptionError] = useState<string | null>(null);
+  const [shareMessage, setShareMessage] = useState<string | null>(null);
   const [previewScale, setPreviewScale] = useState(0.5);
   const previewFrameRef = useRef<HTMLDivElement>(null);
   const visibleRendererRef = useRef<HTMLDivElement>(null);
   const exportRenderersRef = useRef(new Map<string, HTMLDivElement>());
+  const runLockRef = useRef(false);
+  const downloadMenuRef = useRef<HTMLDivElement>(null);
 
-  const slides: Slide[] = useMemo(
+  const selectedListings = useMemo(
+    () => listings.filter((listing) => selectedIds.has(listing.id)),
+    [listings, selectedIds],
+  );
+  const activeListings = useMemo(
+    () => generationSnapshot ?? [],
+    [generationSnapshot],
+  );
+  const activeSlides = useMemo(
     () =>
-      listings.map((listing) => ({
+      activeListings.map((listing) => ({
         listing,
         design: designs.find((design) => design.listingId === listing.id),
       })),
-    [designs, listings],
+    [activeListings, designs],
   );
-  const safeSlideIndex = Math.min(slideIndex, Math.max(0, slides.length - 1));
-  const visibleSlide = slides[safeSlideIndex];
-  const currentListing = visibleSlide?.listing;
-  const currentDesign = visibleSlide?.design;
-  const hasCurrentDesign = Boolean(currentDesign);
-  const currentCreativeImage =
-    currentListing &&
-    currentDesign &&
-    creativePhotoIndexes[currentListing.id] === currentDesign.selectedPhotoIndex
-      ? creativeImages[currentListing.id]
-      : undefined;
-  const currentPhotoKey =
-    currentListing && currentDesign
-      ? getPhotoKey(currentListing.id, currentDesign.selectedPhotoIndex)
-      : "";
-  const currentImageSource = currentCreativeImage
-    ? `data:${currentCreativeImage.mimeType};base64,${currentCreativeImage.data}`
-    : photoSources[currentPhotoKey];
+  const safeSlideIndex = Math.min(
+    slideIndex,
+    Math.max(0, activeSlides.length - 1),
+  );
+  const currentSlide = activeSlides[safeSlideIndex];
+  const currentListing = currentSlide?.listing;
+  const currentDesign = currentSlide?.design;
+  const currentImage = currentListing
+    ? creativeImages[currentListing.id]
+    : undefined;
+  const selectedPhotoIssue = selectedListings.find(
+    (listing) => listing.photos.length === 0,
+  )
+    ? "Every selected listing must have at least one selected photograph. Return to Page 2 to update it."
+    : selectedListings.find(
+          (listing) => listing.photos.length > MAX_CREATIVE_REFERENCE_IMAGES,
+        )
+      ? `A listing has more than ${MAX_CREATIVE_REFERENCE_IMAGES} selected photos. Return to Page 2 and deselect photos before generating.`
+      : null;
+  const generatedCount = Object.keys(creativeImages).filter((listingId) =>
+    activeListings.some((listing) => listing.id === listingId),
+  ).length;
+  const selectedPosterCount = activeSlides.filter(
+    ({ listing }) =>
+      selectedPosterIds.has(listing.id) && Boolean(creativeImages[listing.id]),
+  ).length;
 
   useEffect(() => {
     let active = true;
-    fetch("/api/generate")
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Could not check generation availability.");
-        return (await response.json()) as Capabilities;
-      })
-      .then((result) => {
-        if (!active) return;
-        setCapabilities(result);
-        setCapabilityError(null);
-      })
-      .catch(() => {
-        if (!active) return;
-        setCapabilities(INITIAL_CAPABILITIES);
-        setCapabilityError("Generation availability could not be checked. Smart Design is unavailable.");
-      })
-      .finally(() => {
+    async function checkCapabilities() {
+      try {
+        const response = await fetch("/api/generate", { method: "GET" });
+        if (!response.ok) {
+          throw new Error("Could not check Nano Banana availability.");
+        }
+        const data = (await response.json()) as Partial<Capabilities>;
+        if (active) {
+          setCapabilities({
+            aiCreativeAvailable: data.aiCreativeAvailable === true,
+          });
+        }
+      } catch {
+        if (active) {
+          setCapabilityError(
+            "Nano Banana availability could not be checked. Refresh the page to try again.",
+          );
+        }
+      } finally {
         if (active) setCheckingCapabilities(false);
-      });
+      }
+    }
+    void checkCapabilities();
     return () => {
       active = false;
     };
@@ -161,622 +198,749 @@ export function GenerationStudio({
   useEffect(() => {
     const frame = previewFrameRef.current;
     if (!frame) return;
-    const resizeObserver = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? 0;
-      setPreviewScale(Math.min(width / 1080, 1));
-    });
-    resizeObserver.observe(frame);
-    return () => resizeObserver.disconnect();
-  }, [hasCurrentDesign]);
-
-  const loadPhoto = useCallback(
-    async (listing: Listing, photoIndex: number): Promise<string> => {
-      if (photoIndex < 0 || photoIndex >= listing.photos.length) {
-        throw new Error("Select an available listing photograph first.");
-      }
-      const key = getPhotoKey(listing.id, photoIndex);
-      const cached = photoSourcesRef.current.get(key);
-      if (cached) return cached;
-      const pending = photoRequestsRef.current.get(key);
-      if (pending) return pending;
-
-      const request = (async () => {
-        const response = await fetch("/api/image", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            listing: {
-              id: listing.id,
-              sourceUrl: listing.sourceUrl,
-              photos: listing.photos,
-            },
-            photoIndex,
-          }),
-        });
-        const body = (await response.json()) as {
-          data?: string;
-          mimeType?: string;
-          error?: { message?: string };
-        };
-        if (!response.ok || !body.data || !body.mimeType) {
-          throw new Error(body.error?.message ?? "Could not load this listing photograph.");
-        }
-        const source = `data:${body.mimeType};base64,${body.data}`;
-        photoSourcesRef.current.set(key, source);
-        setPhotoSources((current) => ({ ...current, [key]: source }));
-        setPhotoErrors((current) => {
-          if (!current[key]) return current;
-          const next = { ...current };
-          delete next[key];
-          return next;
-        });
-        return source;
-      })();
-      photoRequestsRef.current.set(key, request);
-      try {
-        return await request;
-      } finally {
-        photoRequestsRef.current.delete(key);
-      }
-    },
-    [],
-  );
+    const updateScale = () => {
+      setPreviewScale(Math.min(1, frame.clientWidth / 1080));
+    };
+    updateScale();
+    const observer = new ResizeObserver(updateScale);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [generationStarted]);
 
   useEffect(() => {
-    if (
-      !currentListing ||
-      !currentDesign ||
-      currentDesign.selectedPhotoIndex < 0 ||
-      currentCreativeImage ||
-      photoSourcesRef.current.has(currentPhotoKey)
-    ) {
-      return;
+    if (!downloadMenuOpen) return;
+    function closeMenu(event: PointerEvent) {
+      if (
+        event.target instanceof Node &&
+        !downloadMenuRef.current?.contains(event.target)
+      ) {
+        setDownloadMenuOpen(false);
+      }
     }
-    setPhotoLoadingKey(currentPhotoKey);
-    void loadPhoto(currentListing, currentDesign.selectedPhotoIndex)
-      .catch((error: unknown) => {
-        setPhotoErrors((current) => ({
-          ...current,
-          [currentPhotoKey]:
-            error instanceof Error
-              ? error.message
-              : "Could not load this listing photograph.",
-        }));
-      })
-      .finally(() => {
-        setPhotoLoadingKey((current) =>
-          current === currentPhotoKey ? null : current,
-        );
-      });
-  }, [
-    currentCreativeImage,
-    currentDesign,
-    currentListing,
-    currentPhotoKey,
-    loadPhoto,
-  ]);
-
-  function updateDesign<K extends keyof PostDesign>(
-    listingId: string,
-    field: K,
-    value: PostDesign[K],
-  ) {
-    editedFieldsRef.current = {
-      ...editedFieldsRef.current,
-      [listingId]: {
-        ...editedFieldsRef.current[listingId],
-        [field]: value,
-      },
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setDownloadMenuOpen(false);
+    }
+    document.addEventListener("pointerdown", closeMenu);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeMenu);
+      document.removeEventListener("keydown", closeOnEscape);
     };
-    setDesigns((current) =>
-      current.map((design) =>
-        design.listingId === listingId ? { ...design, [field]: value } : design,
-      ),
-    );
-  }
+  }, [downloadMenuOpen]);
 
-  function updateCurrentDesign<K extends keyof PostDesign>(
-    field: K,
-    value: PostDesign[K],
-  ) {
-    if (!currentListing) return;
-    const isSharedStyle = field === "theme" || field === "font" || field === "layout";
-    const targetIds =
-      isSharedStyle && applyStyleToAll
-        ? listings.map((listing) => listing.id)
-        : [currentListing.id];
-    targetIds.forEach((listingId) => updateDesign(listingId, field, value));
-  }
-
-  function startManualTemplate() {
-    if (!listings.length) return;
-    if (replaceEdits) editedFieldsRef.current = {};
-    const generated = listings.map((listing, index) => {
-      const template = createManualDesign(listing, index);
-      return {
-        ...template,
-        ...(replaceEdits ? {} : editedFieldsRef.current[listing.id]),
-      };
+  function toggleListing(listingId: string) {
+    if (generationStarted || runActive || runLockRef.current) return;
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(listingId)) next.delete(listingId);
+      else next.add(listingId);
+      return next;
     });
-    setDesigns(generated);
-    setDesignOrigins(
-      Object.fromEntries(listings.map((listing) => [listing.id, "manual-template"])),
-    );
-    setChannelCaptions(null);
-    setSmartError(null);
-    setSmartFallback(false);
   }
 
-  async function generateSmartDesign(target: "all" | "current") {
-    if (!capabilities.smartDesignAvailable) {
-      setSmartError("Smart Design is unavailable. Use the clearly labelled manual template.");
-      setSmartFallback(true);
-      return;
-    }
-    if (listings.length < 3 || listings.length > 4) {
-      setSmartError("Smart Design needs at least three successfully extracted listings.");
-      setSmartFallback(true);
-      return;
-    }
-    if (
-      listings.some(
-        (listing) =>
-          listing.price !== null &&
-          !/^₹(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?$/.test(listing.price),
-      )
-    ) {
-      setSmartError("Correct each price to a rupee amount such as ₹24,000, or clear the price field.");
-      setSmartFallback(false);
-      return;
-    }
-
-    setSmartLoading(true);
-    setSmartError(null);
-    setSmartFallback(false);
-    try {
-      const response = await fetch("/api/generate", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          mode: "smart-design",
-          listings,
-          preferences: preferences.trim() || undefined,
-        }),
-      });
-      const body = (await response.json()) as
-        | SmartDesignResponse
-        | GenerateErrorResponse;
-      if (!response.ok || "error" in body || !("designs" in body)) {
-        const failure = body as GenerateErrorResponse;
-        setSmartError(
-          "error" in failure
-            ? failure.error.message
-            : "Smart Design returned an unexpected response.",
-        );
-        setSmartFallback(failure.fallbackAvailable?.mode === "manual-template");
-        return;
-      }
-
-      const targetId = currentListing?.id;
-      const responseDesigns =
-        target === "current" && targetId
-          ? body.designs.filter((design) => design.listingId === targetId)
-          : body.designs;
-      if (!responseDesigns.length) {
-        setSmartError("No design was returned for the selected slide. Existing edits were kept.");
-        return;
-      }
-      const replacedIds = new Set(responseDesigns.map((design) => design.listingId));
-      const edited = responseDesigns.map((design) => {
-        if (replaceEdits) delete editedFieldsRef.current[design.listingId];
-        return {
-          ...design,
-          ...(replaceEdits ? {} : editedFieldsRef.current[design.listingId]),
-        };
-      });
-      const nextDesigns = [
-        ...designs.filter((design) => !replacedIds.has(design.listingId)),
-        ...edited,
-      ];
-      setDesigns(
-        listings.flatMap((listing) => {
-          const design = nextDesigns.find((entry) => entry.listingId === listing.id);
-          return design ? [design] : [];
-        }),
-      );
-      setDesignOrigins((current) => ({
-        ...current,
-        ...Object.fromEntries(
-          responseDesigns.map((design) => [design.listingId, "smart-design"]),
-        ),
-      }));
-      if (target === "all") {
-        if (replaceEdits) editedChannelCaptionsRef.current = {};
-        setChannelCaptions({
-          ...body.channelCaptions,
-          ...(replaceEdits ? {} : editedChannelCaptionsRef.current),
-        });
-      }
-    } catch {
-      setSmartError("Could not reach the generation API. Existing slides and edits were kept.");
-      setSmartFallback(true);
-    } finally {
-      setSmartLoading(false);
-    }
-  }
-
-  async function generateCreative() {
-    if (!currentListing || !currentDesign || !capabilities.aiCreativeAvailable) return;
-    setCreativeLoading(currentListing.id);
+  async function generateOne(
+    listing: Listing,
+    design: PostDesign,
+  ): Promise<CreativeAttemptFailure | null> {
+    setProgress((current) => ({ ...current, [listing.id]: "generating" }));
     setCreativeErrors((current) => {
       const next = { ...current };
-      delete next[currentListing.id];
+      delete next[listing.id];
+      return next;
+    });
+    setCreativeErrorCodes((current) => {
+      const next = { ...current };
+      delete next[listing.id];
       return next;
     });
     try {
       const response = await fetch("/api/generate", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "ai-creative",
-          listing: currentListing,
-          design: currentDesign,
+          listing,
+          design,
         }),
       });
-      const body = (await response.json()) as
-        | AICreativeResponse
-        | GenerateErrorResponse;
+      let body: AICreativeResponse | GenerateErrorResponse;
+      try {
+        body = (await response.json()) as
+          | AICreativeResponse
+          | GenerateErrorResponse;
+      } catch {
+        throw new Error(
+          `Nano Banana returned an unreadable response (HTTP ${response.status}).`,
+        );
+      }
+
       if (!response.ok || "error" in body || !("image" in body)) {
-        const failure = body as GenerateErrorResponse;
+        const failure =
+          "error" in body
+            ? body.error
+            : {
+                code: "unexpected_response",
+                message: `Nano Banana generation failed (HTTP ${response.status}).`,
+              };
         setCreativeErrors((current) => ({
           ...current,
-          [currentListing.id]:
-            "error" in failure
-              ? failure.error.message
-              : "AI Creative returned an unexpected response.",
+          [listing.id]: failure.message,
         }));
-        return;
+        setCreativeErrorCodes((current) => ({
+          ...current,
+          [listing.id]: failure.code,
+        }));
+        setProgress((current) => ({ ...current, [listing.id]: "error" }));
+        if (STOP_BATCH_ERROR_CODES.has(failure.code)) {
+          setServiceBlocked(true);
+        }
+        return failure;
       }
+
+      if (
+        body.provider !== "ai-creative" ||
+        body.listingId !== listing.id ||
+        body.design.listingId !== listing.id ||
+        !VALID_IMAGE_MIME_TYPES.has(body.image.mimeType) ||
+        !body.image.data
+      ) {
+        const failure = {
+          code: "invalid_response",
+          message:
+            "Nano Banana returned an invalid poster response for this listing.",
+        };
+        setCreativeErrors((current) => ({
+          ...current,
+          [listing.id]: failure.message,
+        }));
+        setCreativeErrorCodes((current) => ({
+          ...current,
+          [listing.id]: failure.code,
+        }));
+        setProgress((current) => ({ ...current, [listing.id]: "error" }));
+        return failure;
+      }
+
       setCreativeImages((current) => ({
         ...current,
-        [currentListing.id]: body.image,
+        [listing.id]: body.image,
       }));
-      setCreativeModels((current) => ({
-        ...current,
-        [currentListing.id]: body.model,
-      }));
-      setCreativePhotoIndexes((current) => ({
-        ...current,
-        [currentListing.id]: currentDesign.selectedPhotoIndex,
-      }));
-    } catch {
+      setCreativeModels((current) => ({ ...current, [listing.id]: body.model }));
+      setProgress((current) => ({ ...current, [listing.id]: "complete" }));
+      setCreativeErrors((current) => {
+        const next = { ...current };
+        delete next[listing.id];
+        return next;
+      });
+      setCreativeErrorCodes((current) => {
+        const next = { ...current };
+        delete next[listing.id];
+        return next;
+      });
+      return null;
+    } catch (error) {
+      const failure = {
+        code: "request_failed",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Nano Banana generation failed. Please try again.",
+      };
       setCreativeErrors((current) => ({
         ...current,
-        [currentListing.id]: "Could not reach the AI Creative API. Existing artwork was kept.",
+        [listing.id]: failure.message,
       }));
-    } finally {
-      setCreativeLoading(null);
+      setCreativeErrorCodes((current) => ({
+        ...current,
+        [listing.id]: failure.code,
+      }));
+      setProgress((current) => ({ ...current, [listing.id]: "error" }));
+      return failure;
     }
   }
 
-  function editCaption(
-    channel: keyof SmartDesignResponse["channelCaptions"],
-    value: string,
-  ) {
-    if (!channelCaptions) return;
-    if (channel === "instagram" && value.length > 2200) return;
-    if (channel === "linkedin" && value.length > 2200) return;
-    editedChannelCaptionsRef.current = {
-      ...editedChannelCaptionsRef.current,
-      [channel]: value,
-    };
-    setChannelCaptions({ ...channelCaptions, [channel]: value });
-  }
-
-  async function copyCaption(channel: "instagram" | "linkedin") {
-    const caption = channelCaptions?.[channel];
-    if (!caption) return;
-    try {
-      await navigator.clipboard.writeText(caption);
-      setCopyMessage(`${channel === "instagram" ? "Instagram" : "LinkedIn"} caption copied.`);
-      window.setTimeout(() => setCopyMessage(null), 2200);
-    } catch {
-      setCaptionError("Clipboard access is unavailable in this browser.");
+  async function generateAll() {
+    if (
+      runLockRef.current ||
+      runActive ||
+      checkingCapabilities ||
+      !capabilities.aiCreativeAvailable ||
+      !selectedListings.length ||
+      selectedPhotoIssue
+    ) {
+      return;
     }
-  }
-
-  async function exportCurrentSlide() {
-    if (!currentListing || !currentDesign) return;
-    setExporting("current");
-    setExportError(null);
-    setExportMessage(null);
-    try {
-      if (!currentCreativeImage && currentDesign.selectedPhotoIndex >= 0) {
-        await loadPhoto(currentListing, currentDesign.selectedPhotoIndex);
-        await waitForRender();
-      }
-      const node = visibleRendererRef.current;
-      if (!node) throw new Error("The post preview is not ready to export.");
-      const png = await renderPng(node);
-      await triggerDownload(png, fileName(currentListing, safeSlideIndex));
-      setExportMessage("PNG prepared at exactly 1080 × 1080 pixels.");
-    } catch (error) {
-      setExportError(
-        error instanceof Error ? error.message : "Could not export this slide.",
-      );
-    } finally {
-      setExporting(null);
-    }
-  }
-
-  async function exportAllSlides() {
-    const exportable = slides.filter(
-      (slide): slide is Slide & { design: PostDesign } => Boolean(slide.design),
+    runLockRef.current = true;
+    const snapshot = selectedListings.map((listing) => ({
+      ...listing,
+      amenities: [...listing.amenities],
+      photos: [...listing.photos],
+    }));
+    const initialDesigns = snapshot.map((listing, index) =>
+      createManualDesign(listing, index),
     );
-    if (!exportable.length) return;
-    setExporting("all");
+    setGenerationSnapshot(snapshot);
+    setSelectedPosterIds(new Set(snapshot.map((listing) => listing.id)));
+    setDesigns(initialDesigns);
+    setGenerationStarted(true);
+    setRunMessage(null);
+    setProgress(
+      Object.fromEntries(
+        snapshot.map((listing) => [listing.id, "queued" as CreativeStatus]),
+      ),
+    );
+    setRunActive(true);
+
+    try {
+      for (let index = 0; index < snapshot.length; index += 1) {
+        const failure = await generateOne(snapshot[index], initialDesigns[index]);
+        if (failure && STOP_BATCH_ERROR_CODES.has(failure.code)) {
+          setRunMessage(
+            `${failure.message} No further paid generation requests were sent.`,
+          );
+          setProgress((current) => {
+            const next = { ...current };
+            for (let remaining = index + 1; remaining < snapshot.length; remaining += 1) {
+              next[snapshot[remaining].id] = "not-attempted";
+            }
+            return next;
+          });
+          break;
+        }
+      }
+    } finally {
+      setRunActive(false);
+      runLockRef.current = false;
+    }
+  }
+
+  async function retryListing(listingId: string) {
+    if (runLockRef.current || runActive || serviceBlocked) return;
+    const listing = activeListings.find((item) => item.id === listingId);
+    const design = designs.find((item) => item.listingId === listingId);
+    if (!listing || !design) return;
+    runLockRef.current = true;
+    setRunMessage(null);
+    setRunActive(true);
+    try {
+      await generateOne(listing, design);
+    } finally {
+      setRunActive(false);
+      runLockRef.current = false;
+    }
+  }
+
+  function updateCurrentDesign<K extends keyof PostDesign>(
+    key: K,
+    value: PostDesign[K],
+  ) {
+    if (!currentDesign) return;
+    setDesigns((current) =>
+      current.map((design) => {
+        const update = design.listingId === currentDesign.listingId;
+        const applyStyle =
+          applyStyleToAll &&
+          (key === "layout" || key === "theme" || key === "font");
+        return update || applyStyle ? { ...design, [key]: value } : design;
+      }),
+    );
+  }
+
+  async function exportSlide(listing: Listing, index: number) {
+    const renderer =
+      index === safeSlideIndex
+        ? visibleRendererRef.current
+        : exportRenderersRef.current.get(listing.id);
+    if (!renderer) {
+      throw new Error("The generated poster preview is not ready to export.");
+    }
+    const png = await renderPng(renderer);
+    await triggerDownload(png, fileName(listing, index));
+  }
+
+  async function downloadPosters(scope: "current" | "selected" | "all") {
+    if (exporting) return;
+    const completed = activeSlides.filter(
+      ({ listing }) => creativeImages[listing.id],
+    );
+    const targets =
+      scope === "current"
+        ? completed.filter(({ listing }) => listing.id === currentListing?.id)
+        : scope === "selected"
+          ? completed.filter(({ listing }) => selectedPosterIds.has(listing.id))
+          : completed;
+    if (!targets.length) return;
     setExportError(null);
     setExportMessage(null);
+    setShareMessage(null);
+    setDownloadMenuOpen(false);
+    setExporting(scope);
     try {
-      await mapWithConcurrency(exportable, 2, async ({ listing, design }) => {
-        if (
-          (creativeImages[listing.id] &&
-            creativePhotoIndexes[listing.id] === design.selectedPhotoIndex) ||
-          design.selectedPhotoIndex < 0
-        ) return;
-        await loadPhoto(listing, design.selectedPhotoIndex);
-      });
-      await waitForRender();
-
-      for (let index = 0; index < exportable.length; index += 1) {
-        const { listing } = exportable[index];
-        const node = exportRenderersRef.current.get(listing.id);
-        if (!node) throw new Error(`Slide ${index + 1} is not ready to export.`);
-        const png = await renderPng(node);
-        const slideNumber = slides.findIndex(
-          (slide) => slide.listing.id === listing.id,
-        );
-        await triggerDownload(png, fileName(listing, slideNumber));
-        if (index < exportable.length - 1) {
-          await new Promise((resolve) => window.setTimeout(resolve, 180));
-        }
-        setExportMessage(
-          `Prepared ${exportable.length} separate PNGs at exactly 1080 × 1080 pixels.`,
-        );
+      for (const { listing } of targets) {
+        const index = activeListings.findIndex((item) => item.id === listing.id);
+        await exportSlide(listing, index);
       }
+      setExportMessage(scope === "current"
+        ? "Poster downloaded as a 1080 × 1080 PNG."
+        : `${targets.length} poster${targets.length === 1 ? "" : "s"} downloaded as separate 1080 × 1080 PNGs.`);
     } catch (error) {
       setExportError(
-        error instanceof Error
-          ? error.message
-          : "Could not export all slides. Previously downloaded files are kept.",
+        error instanceof Error ? error.message : "The posters could not be exported.",
       );
     } finally {
       setExporting(null);
     }
   }
 
-  const smartIsReady =
-    capabilities.smartDesignAvailable && listings.length >= 3 && listings.length <= 4;
-  const currentOrigin = currentListing
-    ? designOrigins[currentListing.id] ?? "manual-template"
-    : "manual-template";
-  const currentPhotoError = photoErrors[currentPhotoKey];
-  const currentPhotoLoading =
-    photoLoadingKey === currentPhotoKey && !currentCreativeImage;
+  async function shareCurrent() {
+    if (!currentListing || !currentImage || exporting) return;
+    setExportError(null);
+    setExportMessage(null);
+    setShareMessage(null);
+    setExporting("share");
+    try {
+      const renderer = visibleRendererRef.current;
+      if (!renderer) {
+        throw new Error("The generated poster preview is not ready to share.");
+      }
+      const png = await renderPng(renderer);
+      const blob = await fetch(png).then((response) => response.blob());
+      const file = new File([blob], fileName(currentListing, safeSlideIndex), {
+        type: "image/png",
+      });
+      if (
+        typeof navigator.share === "function" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [file] })
+      ) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: currentListing.name ?? "GoFloaters workspace poster",
+          });
+          setShareMessage("Poster shared.");
+          return;
+        } catch (error) {
+          if (!(error instanceof DOMException && error.name === "NotAllowedError")) {
+            throw error;
+          }
+        }
+      }
+      await triggerDownload(png, file.name);
+      setShareMessage(
+        "File sharing is not supported here; the poster was downloaded instead.",
+      );
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        setShareMessage("Sharing cancelled.");
+      } else {
+        setExportError(
+          error instanceof Error ? error.message : "The poster could not be shared.",
+        );
+      }
+    } finally {
+      setExporting(null);
+    }
+  }
 
-  return (
-    <div className="grid items-start gap-5 xl:grid-cols-[minmax(350px,430px)_minmax(0,1fr)] xl:gap-6">
-      <aside className="space-y-5">
-        {listingPanel}
+  async function copyAppLink() {
+    setShareMessage(null);
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setShareMessage(
+        "App link copied. Generated posters are not included in this link.",
+      );
+    } catch {
+      setShareMessage("Could not copy the app link. Check browser clipboard permissions.");
+    }
+  }
 
-        <section className="rounded-2xl border bg-white p-4 shadow-sm sm:p-5" style={{ borderColor: brand.ui.border }}>
-          <div className="mb-4 flex items-start justify-between gap-3">
-            <div>
-              <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: brand.ui.teal }}>
-                Step 03
-              </p>
-              <h2 className="text-lg font-bold" style={{ color: brand.ui.navy }}>
-                Design your carousel
-              </h2>
-              <p className="mt-1 text-sm leading-5 text-slate-500">
-                Choose how posts are made. Smart Design is the free default.
-              </p>
-            </div>
-            <span className="rounded-xl p-2.5" style={{ background: "#FFF6DF", color: brand.ui.navy }}>
-              <WandSparkles size={19} aria-hidden="true" />
-            </span>
-          </div>
+  function togglePosterSelection(listingId: string) {
+    if (runLockRef.current) return;
+    setSelectedPosterIds((current) => {
+      const next = new Set(current);
+      if (next.has(listingId)) next.delete(listingId);
+      else next.add(listingId);
+      return next;
+    });
+  }
 
-          <div className="space-y-2">
-            <button
-              type="button"
-              onClick={() => onModeChange("smart-design")}
-              aria-pressed={mode === "smart-design"}
-              className="w-full rounded-xl border p-3 text-left transition"
-              style={{
-                borderColor: mode === "smart-design" ? brand.ui.teal : brand.ui.border,
-                background: mode === "smart-design" ? "#F0FAFB" : "white",
-              }}
-            >
-              <span className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-sm font-bold text-slate-800">
-                  <Sparkles size={16} style={{ color: brand.ui.teal }} /> Smart Design
-                </span>
-                <span className="rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700">
-                  FREE
-                </span>
-              </span>
-              <span className="mt-1 block pl-6 text-xs leading-5 text-slate-500">
-                Gemini creates editable copy and layout directions using your verified photos.
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => capabilities.aiCreativeAvailable && onModeChange("ai-creative")}
-              disabled={!capabilities.aiCreativeAvailable}
-              aria-pressed={mode === "ai-creative"}
-              className="w-full rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-65"
-              style={{
-                borderColor: mode === "ai-creative" ? brand.ui.teal : brand.ui.border,
-                background: mode === "ai-creative" ? "#F0FAFB" : "white",
-              }}
-            >
-              <span className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-sm font-bold text-slate-800">
-                  <Palette size={16} style={{ color: brand.ui.teal }} /> AI Creative
-                </span>
-                <span className="rounded-full bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800">
-                  PAID · OPTIONAL
-                </span>
-              </span>
-              <span className="mt-1 block pl-6 text-xs leading-5 text-slate-500">
-                Nano Banana generates a visual background for one slide at a time.
-                {checkingCapabilities
-                  ? " Checking server availability…"
-                  : capabilities.aiCreativeAvailable
-                    ? " Available when you explicitly request it."
-                    : " Unavailable on this server; no paid request will be made."}
-              </span>
-            </button>
-          </div>
-          {capabilityError ? (
-            <p className="mt-3 text-xs text-amber-800" role="status">{capabilityError}</p>
-          ) : null}
+  const toolbar = (
+    <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm sm:px-5">
+      <div className="flex min-w-0 items-center gap-3">
+        <button
+          type="button"
+          onClick={onBackToReview}
+          disabled={runActive}
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+        >
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span className="hidden sm:inline">Page 2</span>
+        </button>
+        <div className="flex h-10 items-center rounded-full bg-white px-3">
+          <img src={brand.logo.path} alt={brand.logo.alt} className="h-7 w-auto" />
+        </div>
+        <div className="min-w-0">
+          <p className="truncate text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
+            GoFloaters Studio
+          </p>
+          <p className="text-[11px] font-semibold text-slate-500">
+            Nano Banana poster editor
+          </p>
+        </div>
+      </div>
 
-          <label className="mt-4 block text-xs font-semibold text-slate-700">
-            Optional creative direction
-            <textarea
-              value={preferences}
-              maxLength={600}
-              rows={2}
-              onChange={(event) => setPreferences(event.target.value)}
-              placeholder="For example: highlight the neighborhood and keep the tone calm."
-              className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-normal text-slate-800 outline-none focus:border-sky-600"
-            />
-            <span className="mt-1 block text-right text-[10px] font-normal text-slate-400">
-              {preferences.length}/600
-            </span>
-          </label>
-
-          <label className="mt-2 flex cursor-pointer items-start gap-2 rounded-lg bg-slate-50 p-2.5 text-xs leading-5 text-slate-600">
-            <input
-              type="checkbox"
-              checked={replaceEdits}
-              onChange={(event) => setReplaceEdits(event.target.checked)}
-              className="mt-1 accent-slate-900"
-            />
-            Replace my manual edits when regenerating
-          </label>
-
-          <div className="mt-4 grid gap-2">
-            {mode === "smart-design" ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void generateSmartDesign("all")}
-                  disabled={smartLoading || !smartIsReady}
-                  className="flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-slate-950 transition hover:brightness-95 disabled:opacity-50"
-                  style={{ background: brand.colors.primary }}
-                >
-                  {smartLoading ? (
-                    <><LoaderCircle className="animate-spin" size={17} /> Generating carousel</>
-                  ) : designs.length ? (
-                    <><RefreshCw size={16} /> Generate / regenerate all slides</>
-                  ) : (
-                    <><Sparkles size={16} /> Generate Smart Design</>
-                  )}
-                </button>
-                {currentDesign ? (
-                  <button
-                    type="button"
-                    onClick={() => void generateSmartDesign("current")}
-                    disabled={smartLoading || !smartIsReady}
-                    className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    <RefreshCw size={15} /> Regenerate this slide with Smart Design
-                  </button>
-                ) : null}
-              </>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="relative" ref={downloadMenuRef}>
+          <button
+            type="button"
+            onClick={() => setDownloadMenuOpen((open) => !open)}
+            disabled={generatedCount === 0 || Boolean(exporting)}
+            aria-haspopup="menu"
+            aria-expanded={downloadMenuOpen}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            {exporting && exporting !== "share" ? (
+              <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
             ) : (
+              <Download size={16} aria-hidden="true" />
+            )}
+            Download
+          </button>
+          {downloadMenuOpen ? (
+            <div
+              role="menu"
+              aria-label="Download posters"
+              className="absolute right-0 top-full z-30 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+            >
               <button
                 type="button"
-                onClick={() => void generateCreative()}
-                disabled={
-                  !currentDesign ||
-                  !capabilities.aiCreativeAvailable ||
-                  creativeLoading !== null
-                }
-                className="flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-50"
-                style={{ background: brand.colors.primary }}
+                role="menuitem"
+                onClick={() => void downloadPosters("current")}
+                disabled={!currentImage || Boolean(exporting)}
+                className="w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
-                {creativeLoading === currentListing?.id ? (
-                  <><LoaderCircle className="animate-spin" size={17} /> Creating paid visual</>
-                ) : currentCreativeImage ? (
-                  <><RefreshCw size={16} /> Retry AI Creative for this slide</>
-                ) : (
-                  <><WandSparkles size={16} /> Generate AI Creative for this slide</>
-                )}
+                Current poster
               </button>
-            )}
-            <button
-              type="button"
-              onClick={startManualTemplate}
-              disabled={!listings.length}
-              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Use manual template (not AI-generated)
-            </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void downloadPosters("selected")}
+                disabled={selectedPosterCount === 0 || Boolean(exporting)}
+                className="w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                Selected posters ({selectedPosterCount})
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void downloadPosters("all")}
+                disabled={generatedCount === 0 || Boolean(exporting)}
+                className="w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                All posters ({generatedCount})
+              </button>
+              <p className="px-3 pb-1 pt-2 text-[11px] text-slate-500">
+                Each poster downloads as a separate 1080 × 1080 PNG.
+              </p>
+            </div>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          onClick={() => void shareCurrent()}
+          disabled={!currentImage || Boolean(exporting)}
+          className="inline-flex items-center gap-2 rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+        >
+          {exporting === "share" ? (
+            <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
+          ) : (
+            <Share2 size={16} aria-hidden="true" />
+          )}
+          Share
+        </button>
+        <button
+          type="button"
+          onClick={() => void copyAppLink()}
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          <Link2 size={16} aria-hidden="true" />
+          <span className="hidden sm:inline">Copy app link</span>
+          <span className="sm:hidden">Link</span>
+        </button>
+      </div>
+      {shareMessage ? (
+        <p role="status" className="w-full text-right text-xs font-medium text-emerald-700">
+          {shareMessage}
+        </p>
+      ) : null}
+      {exportError ? <div className="w-full"><Notice tone="error" message={exportError} /></div> : null}
+    </header>
+  );
+
+  if (!generationStarted) {
+    return (
+      <div className="space-y-6">
+        {toolbar}
+        <header className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">
+              Page 3 · Nano Banana
+            </p>
+            <h1 className="mt-1 text-2xl font-extrabold text-slate-900">
+              Ready to generate
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">
+              Review finalized listings. One poster will be generated per checked listing.
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={onBackToReview}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <ArrowLeft size={16} aria-hidden="true" />
+            Back to Page 2
+          </button>
+        </header>
 
-          {listings.length < 3 && mode === "smart-design" ? (
-            <p className="mt-2 text-xs text-slate-500">
-              Smart Design needs 3 successful listings. Current: {listings.length}.
-            </p>
-          ) : null}
-          {!capabilities.smartDesignAvailable && mode === "smart-design" && !checkingCapabilities ? (
-            <p className="mt-2 text-xs text-amber-800">
-              Gemini is not configured on this server. Use the manual template instead.
-            </p>
-          ) : null}
-          {smartError ? (
-            <div className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800" role="alert">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 shrink-0" size={16} />
-                <span>{smartError}</span>
-              </div>
-              {smartFallback ? (
-                <button
-                  type="button"
-                  onClick={startManualTemplate}
-                  className="mt-2 text-xs font-bold underline underline-offset-2"
+        {capabilityError ? (
+          <Notice tone="error" message={capabilityError} />
+        ) : null}
+        {!checkingCapabilities &&
+        !capabilities.aiCreativeAvailable &&
+        !capabilityError ? (
+          <Notice
+            tone="warning"
+            message="Nano Banana is unavailable. Paid generation requires server-side configuration; no image request has been made."
+          />
+        ) : null}
+        {selectedPhotoIssue ? (
+          <Notice tone="warning" message={selectedPhotoIssue} />
+        ) : null}
+
+        <div className="space-y-4">
+          {listings.map((listing) => {
+            const selected = selectedIds.has(listing.id);
+            return (
+              <article
+                key={listing.id}
+                className={`grid gap-4 rounded-2xl border bg-white p-4 shadow-sm transition sm:grid-cols-[32px_minmax(0,300px)_1fr] sm:items-start ${
+                  selected ? "border-slate-200" : "border-slate-100 opacity-60"
+                }`}
+              >
+                <label className="flex items-center justify-start pt-1">
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => toggleListing(listing.id)}
+                    disabled={runActive}
+                    aria-label={`Include ${listing.name ?? "listing"} in generation`}
+                    className="h-5 w-5 accent-amber-400"
+                  />
+                </label>
+
+                <div
+                  className="flex gap-2 overflow-x-auto pb-1"
+                  aria-label={`${listing.photos.length} selected listing photographs`}
                 >
-                  Use manual template — not AI-generated
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {currentListing && creativeErrors[currentListing.id] ? (
-            <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800" role="alert">
-              {creativeErrors[currentListing.id]}
-            </p>
-          ) : null}
-        </section>
+                  {listing.photos.map((photo, index) => (
+                    <div
+                      key={`${listing.id}-${photo}`}
+                      className="relative h-24 w-28 shrink-0 overflow-hidden rounded-lg bg-slate-100"
+                    >
+                      <img
+                        src={photo}
+                        alt={`Selected workspace photo ${index + 1}`}
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        {index + 1}
+                      </span>
+                    </div>
+                  ))}
+                  {!listing.photos.length ? (
+                    <div className="flex h-24 w-full items-center justify-center rounded-lg border border-dashed border-slate-300 text-xs text-slate-500">
+                      No selected photos
+                    </div>
+                  ) : null}
+                </div>
 
-        {currentListing && currentDesign ? (
-          <section className="rounded-2xl border bg-white p-4 shadow-sm sm:p-5" style={{ borderColor: brand.ui.border }}>
-            <div className="mb-4">
-              <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: brand.ui.teal }}>
-                Step 04
-              </p>
-              <h2 className="text-lg font-bold" style={{ color: brand.ui.navy }}>
-                Customize this slide
-              </h2>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Changes update the preview immediately. Style presets can apply to the whole carousel.
-              </p>
-            </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h2 className="font-bold text-slate-900">
+                        {listing.name ?? "Workspace name unavailable"}
+                      </h2>
+                      <p className="mt-0.5 text-sm text-slate-600">
+                        {[listing.locality, listing.city].filter(Boolean).join(", ") ||
+                          "Location unavailable"}
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-slate-800">
+                      {listing.photos.length} selected photo
+                      {listing.photos.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <dl className="mt-3 grid gap-x-5 gap-y-2 text-sm sm:grid-cols-2">
+                    <Detail
+                      label="Price"
+                      value={
+                        listing.price
+                          ? `${listing.price}${listing.priceType ? ` ${listing.priceType}` : ""}`
+                          : null
+                      }
+                    />
+                    <Detail label="Opening hours" value={listing.openingHours} />
+                    <Detail
+                      label="Seats"
+                      value={listing.seats === null ? null : String(listing.seats)}
+                    />
+                    <Detail
+                      label="Amenities"
+                      value={
+                        listing.amenities.length
+                          ? listing.amenities.join(", ")
+                          : null
+                      }
+                    />
+                  </dl>
+                </div>
+              </article>
+            );
+          })}
+        </div>
 
-            <div className="space-y-3">
+        <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur">
+          <p className="text-sm font-semibold text-slate-700">
+            {selectedListings.length} of {listings.length} listings selected
+          </p>
+          <button
+            type="button"
+            onClick={() => void generateAll()}
+            disabled={
+              checkingCapabilities ||
+              !capabilities.aiCreativeAvailable ||
+              selectedListings.length === 0 ||
+              Boolean(selectedPhotoIssue) ||
+              runActive
+            }
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-300 px-5 py-3 text-sm font-extrabold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {checkingCapabilities ? (
+              <LoaderCircle size={17} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles size={17} aria-hidden="true" />
+            )}
+            Generate all
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {toolbar}
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="mt-1 text-2xl font-extrabold text-slate-900">
+            Poster editor
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            {generatedCount} of {activeListings.length} posters generated · edits update the preview instantly
+          </p>
+        </div>
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1.5 text-xs font-bold text-slate-800">
+          <Sparkles size={14} aria-hidden="true" />
+          Nano Banana
+        </span>
+      </header>
+
+      {runMessage ? <Notice tone="error" message={runMessage} /> : null}
+      {serviceBlocked ? (
+        <Notice
+          tone="warning"
+          message="The provider stopped this run. No further paid requests will be sent in this session."
+        />
+      ) : null}
+
+      <div className="grid gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
+        <aside className="space-y-4">
+          <section className="rounded-2xl border border-slate-200 bg-white p-4">
+            <h2 className="font-bold text-slate-900">Generation progress</h2>
+            <ul className="mt-3 space-y-3">
+              {activeListings.map((listing) => {
+                const status = progress[listing.id] ?? "queued";
+                return (
+                  <li
+                    key={listing.id}
+                    className="rounded-xl border border-slate-100 bg-slate-50 p-3"
+                  >
+                    <div className="flex items-start gap-2">
+                      <StatusIcon status={status} />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold text-slate-800">
+                          {listing.name ?? "Workspace name unavailable"}
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {statusLabel(status)}
+                          {status === "complete" && creativeModels[listing.id]
+                            ? ` · ${creativeModels[listing.id]}`
+                            : ""}
+                        </p>
+                      </div>
+                    </div>
+                    {creativeErrors[listing.id] ? (
+                      <p className="mt-2 text-xs leading-5 text-rose-700">
+                        {creativeErrors[listing.id]}
+                      </p>
+                    ) : null}
+                    {status === "not-attempted" ? (
+                      <p className="mt-2 text-xs leading-5 text-amber-800">
+                        Not attempted because the provider stopped the run.
+                      </p>
+                    ) : null}
+                    {creativeErrorCodes[listing.id] ===
+                    "reference_photos_too_large" ? (
+                      <p className="mt-1 text-xs font-semibold text-slate-600">
+                        Return to Page 2 and deselect some photos.
+                      </p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+
+          {currentDesign && currentListing ? (
+            <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+              <div>
+                <h2 className="font-bold text-slate-900">Editable poster overlay</h2>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  Text and style edits do not call Gemini. Regenerate this poster to
+                  update its background using the selected style.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void retryListing(currentListing.id)}
+                disabled={
+                  runActive ||
+                  serviceBlocked ||
+                  ["reference_photo_required", "too_many_reference_photos", "reference_photos_too_large"].includes(
+                    creativeErrorCodes[currentListing.id] ?? "",
+                  )
+                }
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {runActive ? (
+                  <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={16} aria-hidden="true" />
+                )}
+                {currentImage ? "Regenerate active poster" : "Retry active poster"}
+              </button>
               <TextEditor
                 label="Headline"
                 value={currentDesign.headline}
@@ -793,378 +957,350 @@ export function GenerationStudio({
               <TextEditor
                 label="Call to action"
                 value={currentDesign.cta}
-                maxLength={80}
+                maxLength={48}
                 onChange={(value) => updateCurrentDesign("cta", value)}
               />
-
-              <div className="border-t border-slate-100 pt-3">
-                <p className="mb-2 text-xs font-bold text-slate-700">Layout</p>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {designLayoutIds.map((layout) => (
-                    <button
-                      key={layout}
-                      type="button"
-                      onClick={() => updateCurrentDesign("layout", layout)}
-                      aria-pressed={currentDesign.layout === layout}
-                      className="min-h-12 rounded-lg border px-1.5 py-2 text-[10px] font-semibold capitalize leading-4"
-                      style={{
-                        borderColor: currentDesign.layout === layout ? brand.ui.teal : brand.ui.border,
-                        color: currentDesign.layout === layout ? brand.ui.navy : "#64748B",
-                        background: currentDesign.layout === layout ? "#F0FAFB" : "white",
-                      }}
-                    >
-                      {layout.replace("-", " ")}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <p className="mb-2 text-xs font-bold text-slate-700">Brand colour</p>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {designThemeIds.map((themeId) => {
-                    const theme = brand.themes[themeId];
-                    return (
-                      <button
-                        key={themeId}
-                        type="button"
-                        onClick={() => updateCurrentDesign("theme", themeId)}
-                        aria-pressed={currentDesign.theme === themeId}
-                        className="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold"
-                        style={{
-                          borderColor: currentDesign.theme === themeId ? brand.ui.teal : brand.ui.border,
-                          background: theme.background,
-                          color: theme.foreground,
-                        }}
-                      >
-                        <span
-                          className="h-3 w-3 rounded-full border border-black/10"
-                          style={{ background: theme.accent }}
-                        />
-                        {theme.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <p className="mb-2 text-xs font-bold text-slate-700">Typography</p>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {designFontIds.map((font) => (
-                    <button
-                      key={font}
-                      type="button"
-                      onClick={() => updateCurrentDesign("font", font)}
-                      aria-pressed={currentDesign.font === font}
-                      className="rounded-lg border px-3 py-2 text-sm"
-                      style={{
-                        borderColor: currentDesign.font === font ? brand.ui.teal : brand.ui.border,
-                        fontFamily: font === "Inter" ? "var(--font-inter), Inter, sans-serif" : "var(--font-dm-sans), DM Sans, sans-serif",
-                        fontWeight: currentDesign.font === font ? 700 : 500,
-                      }}
-                    >
-                      {font}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-slate-50 p-2.5 text-xs leading-5 text-slate-600">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
                 <input
                   type="checkbox"
                   checked={applyStyleToAll}
                   onChange={(event) => setApplyStyleToAll(event.target.checked)}
-                  className="mt-1 accent-slate-900"
+                  disabled={runActive}
+                  className="h-4 w-4 accent-amber-400"
                 />
-                Apply layout, colour and font changes to all slides
+                Apply style changes to all posters
               </label>
+              <SelectEditor
+                label="Colour theme"
+                value={currentDesign.theme}
+                options={designThemeIds.map((id) => ({
+                  value: id,
+                  label: brand.themes[id].label,
+                }))}
+                onChange={(value) =>
+                  updateCurrentDesign("theme", value)
+                }
+              />
+              <SelectEditor
+                label="Layout"
+                value={currentDesign.layout}
+                options={designLayoutIds.map((id) => ({
+                  value: id,
+                  label: id.replace("-", " "),
+                }))}
+                onChange={(value) =>
+                  updateCurrentDesign("layout", value)
+                }
+              />
+              <SelectEditor
+                label="Font"
+                value={currentDesign.font}
+                options={designFontIds.map((id) => ({
+                  value: id,
+                  label: id,
+                }))}
+                onChange={(value) => updateCurrentDesign("font", value)}
+              />
+            </section>
+          ) : null}
+        </aside>
 
-              <div className="border-t border-slate-100 pt-3">
-                <div className="mb-2 flex items-center justify-between">
-                  <p className="text-xs font-bold text-slate-700">Choose a photograph</p>
-                  <span className="text-[10px] text-slate-400">
-                    {currentListing.photos.length} available
-                  </span>
-                </div>
-                {currentListing.photos.length ? (
-                  <div className="flex gap-2 overflow-x-auto pb-1">
-                    {currentListing.photos.map((photo, photoIndex) => (
-                      <button
-                        key={`${currentListing.id}-select-${photoIndex}`}
-                        type="button"
-                        onClick={() => updateCurrentDesign("selectedPhotoIndex", photoIndex)}
-                        aria-label={`Use workspace photograph ${photoIndex + 1}`}
-                        aria-pressed={currentDesign.selectedPhotoIndex === photoIndex}
-                        className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border-2"
-                        style={{
-                          borderColor:
-                            currentDesign.selectedPhotoIndex === photoIndex
-                              ? brand.ui.teal
-                              : "transparent",
-                        }}
-                      >
-                        <img
-                          src={photo}
-                          alt=""
-                          className="h-full w-full object-cover"
-                        />
-                        {currentDesign.selectedPhotoIndex === photoIndex ? (
-                          <span className="absolute right-1 top-1 rounded-full bg-white p-0.5 text-emerald-700">
-                            <Check size={12} aria-hidden="true" />
-                          </span>
-                        ) : null}
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800">
-                    No extracted photographs. The post will not include an invented image.
-                  </p>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Hashtags: {currentDesign.hashtags.join(" ") || "none"}
-              </p>
-            </div>
-          </section>
-        ) : null}
-
-        {channelCaptions ? (
-          <section className="rounded-2xl border bg-white p-4 shadow-sm sm:p-5" style={{ borderColor: brand.ui.border }}>
-            <h2 className="mb-3 text-sm font-bold" style={{ color: brand.ui.navy }}>
-              Platform captions
-            </h2>
-            {(["instagram", "linkedin"] as const).map((channel) => (
-              <label key={channel} className="mb-3 block text-xs font-semibold capitalize text-slate-700 last:mb-0">
-                <span className="mb-1 flex items-center justify-between">
-                  {channel}
-                  <button
-                    type="button"
-                    onClick={() => void copyCaption(channel)}
-                    className="inline-flex items-center gap-1 font-semibold text-sky-800 hover:underline"
-                  >
-                    <Copy size={12} /> Copy
-                  </button>
-                </span>
-                <textarea
-                  value={channelCaptions[channel]}
-                  maxLength={2200}
-                  rows={4}
-                  onChange={(event) => editCaption(channel, event.target.value)}
-                  className="w-full resize-y rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-normal text-slate-800 outline-none focus:border-sky-600"
-                />
-              </label>
-            ))}
-            {copyMessage ? <p className="mt-2 text-xs text-emerald-700" role="status">{copyMessage}</p> : null}
-            {captionError ? <p className="mt-2 text-xs text-red-700" role="alert">{captionError}</p> : null}
-          </section>
-        ) : null}
-      </aside>
-
-      <section className="min-w-0" aria-label="Social post preview and export">
-        <section className="overflow-hidden rounded-2xl border bg-white shadow-sm" style={{ borderColor: brand.ui.border }}>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6" style={{ borderColor: brand.ui.border }}>
+        <section className="min-w-0 space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: brand.ui.teal }}>
-                Live canvas
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Active poster
               </p>
-              <h2 className="text-lg font-bold" style={{ color: brand.ui.navy }}>
-                Social post preview
+              <h2 className="mt-1 font-bold text-slate-900">
+                {currentListing?.name ?? "Poster preview"}
               </h2>
             </div>
-            {currentListing && currentDesign ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className="rounded-full px-3 py-1.5 text-xs font-bold"
-                  style={{
-                    background:
-                      currentCreativeImage
-                        ? "#F1EAFE"
-                        : currentOrigin === "smart-design"
-                          ? "#E9F7EF"
-                          : "#F1F5F9",
-                    color:
-                      currentCreativeImage
-                        ? "#6B36A8"
-                        : currentOrigin === "smart-design"
-                          ? "#187349"
-                          : "#475569",
-                  }}
-                >
-                  {currentCreativeImage
-                    ? `AI Creative · ${creativeModels[currentListing.id] ?? "Nano Banana"}`
-                    : currentOrigin === "smart-design"
-                      ? "Smart Design · Gemini"
-                      : "Manual template · not AI-generated"}
-                </span>
-                <span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
-                  {safeSlideIndex + 1} / {slides.length}
-                </span>
-              </div>
-            ) : null}
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1.5 text-xs font-bold text-slate-800">
+              <Sparkles size={14} aria-hidden="true" />
+              Nano Banana
+            </span>
           </div>
 
-          {currentListing && currentDesign ? (
-            <div className="p-3 sm:p-6 lg:p-8">
-              <div className="mx-auto w-full max-w-[650px]">
-                <div
-                  ref={previewFrameRef}
-                  className="relative mx-auto aspect-square w-full overflow-hidden rounded-lg bg-slate-50 shadow-[0_12px_42px_rgba(16,24,45,.13)]"
-                  aria-label="1080 by 1080 post preview"
-                >
-                  <div
-                    className="absolute left-0 top-0 origin-top-left"
-                    style={{
-                      width: 1080,
-                      height: 1080,
-                      transform: `scale(${previewScale})`,
-                    }}
-                  >
-                    <PostPreview
-                      ref={visibleRendererRef}
-                      listing={currentListing}
-                      design={currentDesign}
-                      imageSource={currentImageSource}
-                    />
-                  </div>
-                  {currentPhotoLoading ? (
-                    <div className="absolute inset-0 flex items-center justify-center bg-white/70 text-sm font-semibold text-slate-700">
-                      <span className="flex items-center gap-2 rounded-full bg-white px-4 py-2 shadow">
-                        <LoaderCircle className="animate-spin" size={16} /> Loading verified photograph
-                      </span>
-                    </div>
-                  ) : null}
-                </div>
-                {currentPhotoError && !currentCreativeImage ? (
-                  <p className="mt-3 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-900" role="alert">
-                    <AlertCircle size={15} className="mt-0.5 shrink-0" /> {currentPhotoError}
-                  </p>
-                ) : null}
-                {exportError ? (
-                  <p className="mt-3 flex items-start gap-2 rounded-xl bg-red-50 p-3 text-xs text-red-800" role="alert">
-                    <AlertCircle size={15} className="mt-0.5 shrink-0" /> {exportError}
-                  </p>
-                ) : null}
-                {exportMessage ? (
-                  <p className="mt-3 rounded-xl bg-emerald-50 p-3 text-xs font-medium text-emerald-800" role="status">
-                    {exportMessage}
-                  </p>
-                ) : null}
-                {creativeErrors[currentListing.id] && currentCreativeImage ? (
-                  <p className="mt-3 text-xs text-amber-800" role="status">
-                    The retry failed; the previous AI Creative image is still shown.
-                  </p>
-                ) : null}
-              </div>
+          <div className="flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                setSlideIndex((current) =>
+                  Math.max(0, Math.min(current - 1, activeSlides.length - 1)),
+                )
+              }
+              disabled={safeSlideIndex <= 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-40"
+              aria-label="Previous poster"
+            >
+              <ChevronLeft size={17} aria-hidden="true" />
+              Previous
+            </button>
+            <span className="text-sm font-semibold text-slate-600">
+              {activeSlides.length ? safeSlideIndex + 1 : 0} / {activeSlides.length}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setSlideIndex((current) =>
+                  Math.min(current + 1, activeSlides.length - 1),
+                )
+              }
+              disabled={safeSlideIndex >= activeSlides.length - 1}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-40"
+              aria-label="Next poster"
+            >
+              Next
+              <ChevronRight size={17} aria-hidden="true" />
+            </button>
+          </div>
 
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSlideIndex(Math.max(0, safeSlideIndex - 1))}
-                    disabled={safeSlideIndex <= 0}
-                    aria-label="Previous slide"
-                    className="rounded-full border border-slate-200 p-2.5 text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    <ChevronLeft size={18} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSlideIndex(Math.min(slides.length - 1, safeSlideIndex + 1))}
-                    disabled={safeSlideIndex >= slides.length - 1}
-                    aria-label="Next slide"
-                    className="rounded-full border border-slate-200 p-2.5 text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    <ChevronRight size={18} />
-                  </button>
-                  <span className="ml-1 text-sm font-semibold text-slate-600">
-                    Slide {safeSlideIndex + 1} of {slides.length}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void exportCurrentSlide()}
-                    disabled={exporting !== null}
-                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    {exporting === "current" ? (
-                      <><LoaderCircle className="animate-spin" size={16} /> Preparing PNG</>
-                    ) : (
-                      <><ArrowDownToLine size={16} /> Download slide</>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void exportAllSlides()}
-                    disabled={exporting !== null || !slides.some((slide) => slide.design)}
-                    className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-sm font-bold text-slate-950 hover:brightness-95 disabled:opacity-50"
-                    style={{ background: brand.colors.primary }}
-                  >
-                    {exporting === "all" ? (
-                      <><LoaderCircle className="animate-spin" size={16} /> Downloading slides</>
-                    ) : (
-                      <><Download size={16} /> Download all</>
-                    )}
-                  </button>
+          <div
+            ref={previewFrameRef}
+            className="mx-auto w-full max-w-[760px] overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+            style={{ aspectRatio: "1 / 1" }}
+          >
+            {currentListing && currentDesign && currentImage ? (
+              <div
+                className="origin-top-left"
+                style={{
+                  width: 1080,
+                  height: 1080,
+                  transform: `scale(${previewScale})`,
+                }}
+              >
+                <PostPreview
+                  ref={visibleRendererRef}
+                  listing={currentListing}
+                  design={currentDesign}
+                  imageSource={`data:${currentImage.mimeType};base64,${currentImage.data}`}
+                />
+              </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+                {currentListing &&
+                progress[currentListing.id] === "generating" ? (
+                  <LoaderCircle
+                    size={32}
+                    className="animate-spin text-slate-700"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ImageIcon size={34} className="text-slate-400" aria-hidden="true" />
+                )}
+                <div>
+                  <p className="font-semibold text-slate-700">
+                    {currentListing &&
+                    progress[currentListing.id] === "generating"
+                      ? "Generating this poster…"
+                      : currentListing &&
+                          progress[currentListing.id] === "error"
+                        ? "No generated poster is available"
+                        : "Waiting for generation"}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Only a successful Nano Banana response is shown here.
+                  </p>
                 </div>
               </div>
-              <p className="mt-3 text-center text-xs text-slate-400">
-                Square canvas · 1080 × 1080 px PNG · controls are excluded from downloads
-              </p>
-            </div>
-          ) : (
-            <div className="flex min-h-[440px] flex-col items-center justify-center px-6 py-12 text-center sm:min-h-[560px]">
-              <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl" style={{ background: "#FFF6DF", color: brand.ui.navy }}>
-                <ImageIcon size={28} aria-hidden="true" />
-              </div>
-              <h3 className="text-lg font-bold text-slate-800">
-                Your branded post will appear here
-              </h3>
-              <p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">
-                Extract at least three listings, then generate a Smart Design or choose the clearly labelled manual template.
-              </p>
-              {listings.length ? (
-                <p className="mt-4 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
-                  {listings.length} listing{listings.length === 1 ? "" : "s"} ready
-                </p>
-              ) : null}
-            </div>
-          )}
+            )}
+          </div>
+
+          {exportMessage ? (
+            <p role="status" className="text-right text-sm font-medium text-emerald-700">
+              {exportMessage}
+            </p>
+          ) : null}
+          {runActive ? (
+            <p className="flex items-center justify-end gap-2 text-xs text-slate-500">
+              <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+              The selected listing snapshot is locked until this run finishes.
+            </p>
+          ) : null}
         </section>
+      </div>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h2 className="font-bold text-slate-900">Your posters</h2>
+            <p className="text-xs text-slate-500">
+              Select a thumbnail to edit it. Check posters to include them in a selected download.
+            </p>
+          </div>
+          <p className="text-xs font-semibold text-slate-600">
+            {selectedPosterCount} selected and ready to download
+          </p>
+        </div>
+        <div className="flex gap-3 overflow-x-auto pb-2">
+          {activeSlides.map(({ listing, design }, index) => {
+            const image = creativeImages[listing.id];
+            const active = index === safeSlideIndex;
+            return (
+              <article
+                key={listing.id}
+                className={`relative w-36 shrink-0 rounded-xl border p-1.5 ${
+                  active
+                    ? "border-amber-400 bg-amber-50 ring-2 ring-amber-200"
+                    : "border-slate-200 bg-white"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setSlideIndex(index)}
+                  aria-current={active ? "true" : undefined}
+                  aria-label={`Edit poster ${index + 1}: ${listing.name ?? "workspace"}`}
+                  className="block w-full text-left"
+                >
+                  <div className="relative h-[132px] w-[132px] overflow-hidden rounded-lg bg-slate-100">
+                    {design && image ? (
+                      <div
+                        className="origin-top-left"
+                        style={{
+                          width: 1080,
+                          height: 1080,
+                          transform: "scale(0.1222222)",
+                        }}
+                      >
+                        <PostPreview
+                          listing={listing}
+                          design={design}
+                          imageSource={`data:${image.mimeType};base64,${image.data}`}
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center gap-2 px-2 text-center text-xs font-semibold text-slate-500">
+                        {progress[listing.id] === "generating" ? (
+                          <LoaderCircle size={18} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <ImageIcon size={18} aria-hidden="true" />
+                        )}
+                        {statusLabel(progress[listing.id] ?? "queued")}
+                      </div>
+                    )}
+                  </div>
+                  <p className="mt-2 truncate px-1 text-xs font-bold text-slate-800">
+                    {listing.name ?? `Poster ${index + 1}`}
+                  </p>
+                </button>
+                <label className="absolute right-2 top-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white bg-white/95 shadow">
+                  <input
+                    type="checkbox"
+                    checked={selectedPosterIds.has(listing.id)}
+                    onChange={() => togglePosterSelection(listing.id)}
+                    disabled={runActive}
+                    aria-label={`Select ${listing.name ?? "poster"} for download`}
+                    className="h-4 w-4 accent-amber-400"
+                  />
+                </label>
+              </article>
+            );
+          })}
+        </div>
       </section>
 
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed left-[-12000px] top-0 z-50"
-        style={{ width: 1080, height: 1080 }}
-      >
-        {slides.map(({ listing, design }) => {
-          if (!design) return null;
-          const creativeImage =
-            creativePhotoIndexes[listing.id] === design.selectedPhotoIndex
-              ? creativeImages[listing.id]
-              : undefined;
-          const photoSource =
-            photoSources[getPhotoKey(listing.id, design.selectedPhotoIndex)];
-          const imageSource = creativeImage
-            ? `data:${creativeImage.mimeType};base64,${creativeImage.data}`
-            : photoSource;
-          return (
-            <PostPreview
-              key={`export-${listing.id}`}
+      <div className="pointer-events-none fixed -left-[1200px] top-0 opacity-0">
+        {activeSlides.map(({ listing, design }) => {
+          const image = creativeImages[listing.id];
+          return design && image ? (
+            <div
+              key={listing.id}
               ref={(node) => {
                 if (node) exportRenderersRef.current.set(listing.id, node);
                 else exportRenderersRef.current.delete(listing.id);
               }}
-              listing={listing}
-              design={design}
-              imageSource={imageSource}
-            />
-          );
+            >
+              <PostPreview
+                listing={listing}
+                design={design}
+                imageSource={`data:${image.mimeType};base64,${image.data}`}
+              />
+            </div>
+          ) : null;
         })}
       </div>
+    </div>
+  );
+}
+
+function Detail({ label, value }: { label: string; value: string | null }) {
+  return (
+    <div>
+      <dt className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+        {label}
+      </dt>
+      <dd className="mt-0.5 break-words text-slate-700">
+        {value ?? "Unavailable"}
+      </dd>
+    </div>
+  );
+}
+
+function StatusIcon({ status }: { status: CreativeStatus }) {
+  if (status === "generating") {
+    return (
+      <LoaderCircle
+        size={16}
+        className="mt-0.5 shrink-0 animate-spin text-slate-600"
+        aria-label="Generating"
+      />
+    );
+  }
+  if (status === "complete") {
+    return (
+      <Check
+        size={16}
+        className="mt-0.5 shrink-0 text-emerald-700"
+        aria-label="Complete"
+      />
+    );
+  }
+  if (status === "error" || status === "not-attempted") {
+    return (
+      <AlertCircle
+        size={16}
+        className="mt-0.5 shrink-0 text-rose-600"
+        aria-label="Generation issue"
+      />
+    );
+  }
+  return (
+    <span
+      className="mt-0.5 h-4 w-4 shrink-0 rounded-full border-2 border-slate-300"
+      aria-label="Queued"
+    />
+  );
+}
+
+function statusLabel(status: CreativeStatus): string {
+  switch (status) {
+    case "queued":
+      return "Queued";
+    case "generating":
+      return "Generating";
+    case "complete":
+      return "Poster generated";
+    case "error":
+      return "Generation failed";
+    case "not-attempted":
+      return "Not attempted";
+  }
+}
+
+function Notice({
+  tone,
+  message,
+}: {
+  tone: "error" | "warning";
+  message: string;
+}) {
+  const color =
+    tone === "error"
+      ? "border-rose-200 bg-rose-50 text-rose-800"
+      : "border-amber-200 bg-amber-50 text-amber-900";
+  return (
+    <div className={`rounded-xl border px-4 py-3 text-sm leading-6 ${color}`} role="alert">
+      {message}
     </div>
   );
 }
@@ -1187,21 +1323,56 @@ function TextEditor({
     <label className="block text-xs font-semibold text-slate-700">
       <span className="mb-1.5 flex items-center justify-between">
         {label}
-        <span className="font-normal text-slate-400">{value.length}/{maxLength}</span>
+        <span className="font-normal text-slate-400">
+          {value.length}/{maxLength}
+        </span>
       </span>
       <Component
         value={value}
         maxLength={maxLength}
         rows={multiline ? 4 : undefined}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full resize-y rounded-lg border border-slate-200 px-2.5 py-2 text-sm font-normal text-slate-800 outline-none focus:border-sky-600"
+        className="w-full resize-y rounded-lg border border-slate-200 px-2.5 py-2 text-sm font-normal text-slate-800 outline-none focus:border-slate-500"
       />
     </label>
   );
 }
 
-function getPhotoKey(listingId: string, photoIndex: number): string {
-  return `${listingId}:${photoIndex}`;
+function SelectEditor<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-3 text-xs font-semibold text-slate-700">
+      <span className="inline-flex items-center gap-1.5">
+        <Palette size={14} aria-hidden="true" />
+        {label}
+      </span>
+      <select
+        value={value}
+        onChange={(event) => {
+          const option = options.find(
+            (item) => item.value === event.target.value,
+          );
+          if (option) onChange(option.value);
+        }}
+        className="max-w-[58%] rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm font-medium capitalize text-slate-800"
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value} className="capitalize">
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
 }
 
 async function renderPng(node: HTMLDivElement): Promise<string> {
@@ -1225,7 +1396,10 @@ async function renderPng(node: HTMLDivElement): Promise<string> {
     throw new Error("The renderer did not produce a valid PNG.");
   }
   const dimensions = new DataView(bytes.buffer);
-  if (dimensions.getUint32(16) !== 1080 || dimensions.getUint32(20) !== 1080) {
+  if (
+    dimensions.getUint32(16) !== 1080 ||
+    dimensions.getUint32(20) !== 1080
+  ) {
     throw new Error("The exported image is not exactly 1080 × 1080 pixels.");
   }
   return png;
@@ -1241,25 +1415,24 @@ async function waitForAssets(node: HTMLElement): Promise<void> {
           image.addEventListener("load", () => resolve(), { once: true });
           image.addEventListener(
             "error",
-            () => reject(new Error("A post image failed to load; check the logo or selected photograph.")),
+            () =>
+              reject(
+                new Error(
+                  "A post image failed to load; check the logo or selected photograph.",
+                ),
+              ),
             { once: true },
           );
         });
       }
       if (image.naturalWidth === 0) {
-        throw new Error("A post image failed to load; check the logo or selected photograph.");
+        throw new Error(
+          "A post image failed to load; check the logo or selected photograph.",
+        );
       }
       if (typeof image.decode === "function") await image.decode();
     }),
   );
-}
-
-function waitForRender(): Promise<void> {
-  return new Promise((resolve) => {
-    window.requestAnimationFrame(() =>
-      window.requestAnimationFrame(() => resolve()),
-    );
-  });
 }
 
 async function triggerDownload(dataUrl: string, filename: string): Promise<void> {
@@ -1278,23 +1451,4 @@ async function triggerDownload(dataUrl: string, filename: string): Promise<void>
 function fileName(listing: Listing, slideIndex: number): string {
   const slug = listing.id.replace(/[^a-z0-9-]/gi, "-").toLowerCase();
   return `gofloaters-${slug}-slide-${String(slideIndex + 1).padStart(2, "0")}.png`;
-}
-
-async function mapWithConcurrency<T>(
-  items: T[],
-  concurrency: number,
-  task: (item: T) => Promise<void>,
-): Promise<void> {
-  let cursor = 0;
-  const workers = Array.from(
-    { length: Math.min(concurrency, items.length) },
-    async () => {
-      while (cursor < items.length) {
-        const index = cursor;
-        cursor += 1;
-        await task(items[index]);
-      }
-    },
-  );
-  await Promise.all(workers);
 }

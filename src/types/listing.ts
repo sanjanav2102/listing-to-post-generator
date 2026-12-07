@@ -7,6 +7,8 @@ export interface Listing {
   city: string | null;
   price: string | null;
   priceType: string | null;
+  openingHours: string | null;
+  seats: number | null;
   amenities: string[];
   photos: string[];
 }

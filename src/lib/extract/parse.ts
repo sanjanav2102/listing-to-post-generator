@@ -38,6 +38,10 @@ export function parseListing(html: string, pageUrl: string): Listing {
     unitLabel(priceSpec?.unitCode) ??
     priceFromRange(business?.priceRange).priceType ??
     priceFromDom($).priceType;
+  const openingHours =
+    openingHoursFromFaq(nodes) ??
+    openingHoursFromSpecification(business?.openingHoursSpecification);
+  const seats = seatsFromFaq(nodes);
 
   const name =
     composeName(crumbs.product, crumbs.operator) ??
@@ -71,9 +75,58 @@ export function parseListing(html: string, pageUrl: string): Listing {
     city,
     price,
     priceType,
+    openingHours,
+    seats,
     amenities: amenitiesFromDom($),
     photos,
   };
+}
+
+function openingHoursFromFaq(nodes: Record<string, unknown>[]): string | null {
+  const answer = faqAnswer(nodes, /opening hours|hours.*open|when.*open/i);
+  if (!answer) return null;
+  return clean(answer.replace(/^[^.]{1,100}\bis open(?:ing)?\s+/i, "").replace(/\.$/, ""));
+}
+
+function openingHoursFromSpecification(value: unknown): string | null {
+  const specifications = Array.isArray(value) ? value : [value];
+  const entries = specifications.flatMap((item) => {
+    const record = asRecord(item);
+    const opens = text(record?.opens);
+    const closes = text(record?.closes);
+    if (!opens || !closes) return [];
+    const dayValues = Array.isArray(record?.dayOfWeek)
+      ? record.dayOfWeek
+      : [record?.dayOfWeek];
+    const days = dayValues
+      .map((day) => text(day)?.split("/").at(-1)?.slice(0, 3))
+      .filter((day): day is string => Boolean(day));
+    if (!days.length) return [];
+    return [`${days.join(", ")} ${opens}-${closes}`];
+  });
+  return entries.length ? clean(entries.join("; ")) : null;
+}
+
+function seatsFromFaq(nodes: Record<string, unknown>[]): number | null {
+  const answer = faqAnswer(nodes, /how many seats?/i);
+  const match = answer?.match(/\b(\d{1,3})\s+seats?\b/i);
+  return match ? Number(match[1]) : null;
+}
+
+function faqAnswer(
+  nodes: Record<string, unknown>[],
+  questionPattern: RegExp,
+): string | null {
+  const faq = nodes.find((node) => hasType(node, "FAQPage"));
+  const questions = Array.isArray(faq?.mainEntity) ? faq.mainEntity : [];
+  for (const item of questions) {
+    const question = asRecord(item);
+    const answer = asRecord(question?.acceptedAnswer);
+    if (!questionPattern.test(text(question?.name) ?? "")) continue;
+    const value = text(answer?.text);
+    if (value) return value;
+  }
+  return null;
 }
 
 function readJsonLd($: cheerio.CheerioAPI): Record<string, unknown>[] {

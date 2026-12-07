@@ -51,6 +51,8 @@ export const listingInputSchema = z
       .regex(/^₹(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?$/)
       .nullable(),
     priceType: priceTypeSchema,
+    openingHours: z.string().max(500).nullable(),
+    seats: z.number().int().min(0).max(999).nullable(),
     amenities: z.array(z.string().min(1).max(180)).max(40),
     photos: z.array(z.string().url().max(2048)).max(30),
   })

@@ -67,6 +67,16 @@ export function mapGeminiError(error: unknown): GenerationError {
     );
   }
   if (status === 400) {
+    const diagnosticMessage =
+      typeof record?.message === "string"
+        ? record.message
+            .replace(/\bAIza[\w-]{20,}\b/g, "[redacted]")
+            .replace(/data:image\/[^;]+;base64,[a-z0-9+/=]+/gi, "[image redacted]")
+            .slice(0, 240)
+        : "";
+    console.warn(
+      `[generation] Gemini rejected a request (HTTP ${status}): ${diagnosticMessage}`,
+    );
     return new GenerationError(
       "Gemini rejected the request. Check the configured model and request limits.",
       "provider_request_rejected",
@@ -83,7 +93,7 @@ export function mapGeminiError(error: unknown): GenerationError {
   }
 
   return new GenerationError(
-    "Gemini generation failed. Try again or use the manual template.",
+    "Gemini generation failed. Review the error details and retry when ready.",
     "provider_failure",
     502,
   );

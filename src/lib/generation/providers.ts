@@ -14,6 +14,10 @@ import {
   type RepresentativePhoto,
 } from "@/lib/generation/images";
 import {
+  MAX_CREATIVE_REFERENCE_BYTES,
+  MAX_CREATIVE_REFERENCE_IMAGES,
+} from "@/lib/generation/limits";
+import {
   buildCreativePrompt,
   buildSmartDesignPrompt,
   SMART_DESIGN_INSTRUCTIONS,
@@ -274,30 +278,38 @@ export async function createAICreative(
   listing: Listing,
   design: PostDesign,
 ): Promise<AICreativeResponse> {
-  const photo = await fetchRepresentativePhoto(
-    listing,
-    design.selectedPhotoIndex,
-  );
-  if (!photo) {
+  if (!listing.photos.length) {
     throw new GenerationError(
-      "AI Creative needs a representative listing photograph.",
+      "Nano Banana needs at least one selected listing photograph. Return to Page 2 and select a photo.",
       "reference_photo_required",
       422,
     );
   }
+  if (listing.photos.length > MAX_CREATIVE_REFERENCE_IMAGES) {
+    throw new GenerationError(
+      `This studio allows up to ${MAX_CREATIVE_REFERENCE_IMAGES} selected photos per poster. This listing has ${listing.photos.length}; return to Page 2 and select fewer photos.`,
+      "too_many_reference_photos",
+      413,
+    );
+  }
 
-  const client = new GoogleGenAI({ apiKey });
+  const photos = await fetchCreativePhotos(listing);
+  const client = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
   let interaction;
   try {
     interaction = await client.interactions.create({
       model,
       input: [
-        { type: "text", text: buildCreativePrompt(listing, design) },
-        { type: "image", data: photo.data, mime_type: photo.mimeType },
+        { type: "text", text: buildCreativePrompt(listing, design, photos.length) },
+        ...photos.map((photo) => ({
+          type: "image" as const,
+          data: photo.data,
+          mime_type: photo.mimeType,
+        })),
       ],
       response_format: {
         type: "image",
-        mime_type: "image/png",
+        mime_type: "image/jpeg",
         aspect_ratio: "1:1",
         image_size: "1K",
       },
@@ -342,6 +354,50 @@ export async function createAICreative(
       data: bytes.toString("base64"),
     },
   };
+}
+
+async function fetchCreativePhotos(listing: Listing): Promise<RepresentativePhoto[]> {
+  const results: RepresentativePhoto[] = new Array(listing.photos.length);
+  let cursor = 0;
+  let failure: unknown;
+  let totalBytes = 0;
+
+  async function worker() {
+    while (cursor < listing.photos.length && !failure) {
+      const photoIndex = cursor;
+      cursor += 1;
+      try {
+        const photo = await fetchRepresentativePhoto(listing, photoIndex);
+        if (!photo) {
+          throw new GenerationError(
+            `Selected photo ${photoIndex + 1} is unavailable. Return to Page 2 and remove it or retry extraction.`,
+            "reference_photo_unavailable",
+            422,
+          );
+        }
+        totalBytes += Buffer.byteLength(photo.data, "base64");
+        if (totalBytes > MAX_CREATIVE_REFERENCE_BYTES) {
+          throw new GenerationError(
+            "The selected photos exceed Nano Banana's combined 4 MB image limit. Return to Page 2 and deselect some photos.",
+            "reference_photos_too_large",
+            413,
+          );
+        }
+        results[photoIndex] = photo;
+      } catch (error) {
+        failure = error;
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from(
+      { length: Math.min(2, listing.photos.length) },
+      () => worker(),
+    ),
+  );
+  if (failure) throw failure;
+  return results;
 }
 
 async function fetchListingPhotos(
