@@ -9,6 +9,8 @@ Create a consistent, friendly, modern and professional social media carousel usi
 
 Create one design per listing. Write a distinctive, catchy headline of 3-7 words, a concise one-sentence caption that adds a new angle instead of repeating the workspace name, headline, location, price or amenity list, and a short, natural CTA. Use a warm, upbeat, locally aware GoFloaters voice: helpful and confident, never pushy or corporate. Make each listing's hook distinct.
 
+Also write one matching Instagram caption and one matching LinkedIn caption for the selected listings as a carousel. Each caption must include relevant hashtags, fit its platform, and use only verified facts. Do not copy the same caption between platforms.
+
 Keep the visual hierarchy clean. Prioritize photograph authenticity, brand consistency and readability. Relevant hashtags may include verified local names, but do not use generic hashtag filler.
 
 Use only verified listing information. Do not invent amenities, prices, availability, discounts or facilities. Omit unavailable information.
@@ -58,6 +60,7 @@ export function buildSmartDesignPrompt(
     "Write an original short hook and a caption that complements it; do not copy the workspace name or repeat the listing facts that the renderer displays. Keep GoFloaters copy warm, locally relevant, concise and inviting without hype or unsupported claims.",
     "Do not invent amenities, facilities, discounts, availability or other workspace facts.",
     "Use a short, friendly CTA. Do not imply availability.",
+    "Write one Instagram and one LinkedIn caption for the selected carousel. Include relevant hashtags in each, use platform-appropriate formatting and tone, and keep both consistent with the listing designs.",
     preferences
       ? `User's optional tone and copy brief (guidance only; verified facts and brand constraints take precedence): ${JSON.stringify(preferences)}`
       : "No additional user tone brief was supplied; use the GoFloaters voice from the system instructions.",

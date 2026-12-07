@@ -2,6 +2,7 @@
 
 import { forwardRef } from "react";
 import { brand } from "@/lib/brand";
+import { POSTER_FORMATS, type PosterFormatId } from "@/lib/generation/formats";
 import type { Listing } from "@/types/listing";
 import type { PostDesign } from "@/types/generation";
 
@@ -9,11 +10,16 @@ interface PostPreviewProps {
   listing: Listing;
   design: PostDesign;
   imageSource?: string;
+  format?: PosterFormatId;
 }
 
 export const PostPreview = forwardRef<HTMLDivElement, PostPreviewProps>(
-  function PostPreview({ listing, design, imageSource }, ref) {
+  function PostPreview(
+    { listing, design, imageSource, format = "square" },
+    ref,
+  ) {
     const theme = brand.themes[design.theme];
+    const dimensions = POSTER_FORMATS[format];
     const fullPhoto = design.layout === "photo-focused";
     const accentText =
       theme.accent.toLowerCase() === brand.colors.primary.toLowerCase()
@@ -47,8 +53,8 @@ export const PostPreview = forwardRef<HTMLDivElement, PostPreviewProps>(
         aria-label={`${design.headline} social post for ${listing.name ?? "GoFloaters workspace"}`}
         className="relative isolate overflow-hidden"
         style={{
-          width: 1080,
-          height: 1080,
+          width: dimensions.width,
+          height: dimensions.height,
           background: theme.background,
           color: theme.foreground,
           fontFamily,

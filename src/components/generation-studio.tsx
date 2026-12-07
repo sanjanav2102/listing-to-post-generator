@@ -8,6 +8,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   Image as ImageIcon,
   Link2,
@@ -23,12 +24,18 @@ import {
   designLayoutIds,
   designThemeIds,
 } from "@/lib/brand";
+import {
+  POSTER_FORMATS,
+  POSTER_FORMAT_IDS,
+  type PosterFormatId,
+} from "@/lib/generation/formats";
 import { MAX_CREATIVE_REFERENCE_IMAGES } from "@/lib/generation/limits";
 import { PostPreview } from "@/components/post-preview";
 import type { Listing } from "@/types/listing";
 import type {
   AICreativeResponse,
   GenerateErrorResponse,
+  ChannelCaptions,
   PostDesign,
   SmartDesignResponse,
 } from "@/types/generation";
@@ -75,7 +82,7 @@ const VALID_IMAGE_MIME_TYPES = new Set([
 async function requestCopyDesigns(
   listings: Listing[],
   preferences: string,
-): Promise<PostDesign[]> {
+): Promise<Pick<SmartDesignResponse, "designs" | "channelCaptions">> {
   const response = await fetch("/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -129,7 +136,10 @@ async function requestCopyDesigns(
     if (!design) throw new Error("The copywriter omitted a selected listing.");
     orderedDesigns.push(design);
   }
-  return orderedDesigns;
+  return {
+    designs: orderedDesigns,
+    channelCaptions: body.channelCaptions,
+  };
 }
 
 function formatGenerateError(body: GenerateErrorResponse): string {
@@ -161,6 +171,8 @@ export function GenerationStudio({
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
   const [creativeBrief, setCreativeBrief] = useState("");
   const [designs, setDesigns] = useState<PostDesign[]>([]);
+  const [channelCaptions, setChannelCaptions] =
+    useState<ChannelCaptions | null>(null);
   const [progress, setProgress] = useState<Record<string, CreativeStatus>>({});
   const [creativeImages, setCreativeImages] = useState<
     Record<string, AICreativeResponse["image"]>
@@ -186,6 +198,8 @@ export function GenerationStudio({
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [shareMessage, setShareMessage] = useState<string | null>(null);
+  const [posterFormat, setPosterFormat] = useState<PosterFormatId>("square");
+  const [formatFinalized, setFormatFinalized] = useState(false);
   const [previewScale, setPreviewScale] = useState(0.5);
   const previewFrameRef = useRef<HTMLDivElement>(null);
   const visibleRendererRef = useRef<HTMLDivElement>(null);
@@ -219,6 +233,11 @@ export function GenerationStudio({
   const currentImage = currentListing
     ? creativeImages[currentListing.id]
     : undefined;
+  const currentFormat = POSTER_FORMATS[posterFormat];
+  const previewMaxWidth = Math.min(
+    760,
+    (760 * currentFormat.width) / currentFormat.height,
+  );
   const selectedPhotoIssue = selectedListings.find(
     (listing) => listing.photos.length === 0,
   )
@@ -276,7 +295,7 @@ export function GenerationStudio({
     const observer = new ResizeObserver(updateScale);
     observer.observe(frame);
     return () => observer.disconnect();
-  }, [generationStarted]);
+  }, [generationStarted, posterFormat]);
 
   useEffect(() => {
     if (!downloadMenuOpen) return;
@@ -454,13 +473,14 @@ export function GenerationStudio({
     }));
     let imageRequestsStarted = false;
     try {
-      const draftedDesigns = await requestCopyDesigns(
+      const draftedCopy = await requestCopyDesigns(
         snapshot,
         creativeBrief.trim(),
       );
       setGenerationSnapshot(snapshot);
       setSelectedPosterIds(new Set(snapshot.map((listing) => listing.id)));
-      setDesigns(draftedDesigns);
+      setDesigns(draftedCopy.designs);
+      setChannelCaptions(draftedCopy.channelCaptions);
       setGenerationStarted(true);
       setProgress(
         Object.fromEntries(
@@ -471,7 +491,10 @@ export function GenerationStudio({
 
       for (let index = 0; index < snapshot.length; index += 1) {
         imageRequestsStarted = true;
-        const failure = await generateOne(snapshot[index], draftedDesigns[index]);
+        const failure = await generateOne(
+          snapshot[index],
+          draftedCopy.designs[index],
+        );
         if (failure && STOP_BATCH_ERROR_CODES.has(failure.code)) {
           setRunMessage(
             `${failure.message} No further paid generation requests were sent.`,
@@ -515,9 +538,12 @@ export function GenerationStudio({
     setRunMessage(null);
     setCopyMessage(null);
     try {
-      const [draft] = await requestCopyDesigns(
-        [currentListing],
+      const draftedCopy = await requestCopyDesigns(
+        activeListings,
         creativeBrief.trim(),
+      );
+      const draft = draftedCopy.designs.find(
+        (design) => design.listingId === currentListing.id,
       );
       if (!draft) throw new Error("The copywriter returned no design.");
       setDesigns((current) =>
@@ -533,8 +559,10 @@ export function GenerationStudio({
             : design,
         ),
       );
+      setChannelCaptions(draftedCopy.channelCaptions);
+      setFormatFinalized(false);
       setCopyMessage(
-        "Fresh copy applied. Your theme, layout, font and selected photo were kept.",
+        "Fresh copy and carousel captions applied. Other poster edits and style choices were kept.",
       );
     } catch (error) {
       setRunMessage(
@@ -556,6 +584,7 @@ export function GenerationStudio({
     if (!listing || !design) return;
     runLockRef.current = true;
     setRunMessage(null);
+    setFormatFinalized(false);
     setRunActive(true);
     try {
       await generateOne(listing, design);
@@ -570,6 +599,7 @@ export function GenerationStudio({
     value: PostDesign[K],
   ) {
     if (!currentDesign) return;
+    setFormatFinalized(false);
     setDesigns((current) =>
       current.map((design) => {
         const update = design.listingId === currentDesign.listingId;
@@ -589,12 +619,16 @@ export function GenerationStudio({
     if (!renderer) {
       throw new Error("The generated poster preview is not ready to export.");
     }
-    const png = await renderPng(renderer);
-    await triggerDownload(png, fileName(listing, index));
+    const png = await renderPng(renderer, currentFormat);
+    await triggerDownload(png, fileName(listing, index, posterFormat));
   }
 
   async function downloadPosters(scope: "current" | "selected" | "all") {
     if (exporting) return;
+    if (!formatFinalized) {
+      setExportError("Preview and finalize a format before downloading.");
+      return;
+    }
     const completed = activeSlides.filter(
       ({ listing }) => creativeImages[listing.id],
     );
@@ -616,8 +650,8 @@ export function GenerationStudio({
         await exportSlide(listing, index);
       }
       setExportMessage(scope === "current"
-        ? "Poster downloaded as a 1080 × 1080 PNG."
-        : `${targets.length} poster${targets.length === 1 ? "" : "s"} downloaded as separate 1080 × 1080 PNGs.`);
+        ? `Poster downloaded as a ${currentFormat.width} × ${currentFormat.height} ${currentFormat.label.toLowerCase()} PNG.`
+        : `${targets.length} poster${targets.length === 1 ? "" : "s"} downloaded as separate ${currentFormat.width} × ${currentFormat.height} PNGs.`);
     } catch (error) {
       setExportError(
         error instanceof Error ? error.message : "The posters could not be exported.",
@@ -629,6 +663,10 @@ export function GenerationStudio({
 
   async function shareCurrent() {
     if (!currentListing || !currentImage || exporting) return;
+    if (!formatFinalized) {
+      setExportError("Preview and finalize a format before sharing.");
+      return;
+    }
     setExportError(null);
     setExportMessage(null);
     setShareMessage(null);
@@ -638,11 +676,13 @@ export function GenerationStudio({
       if (!renderer) {
         throw new Error("The generated poster preview is not ready to share.");
       }
-      const png = await renderPng(renderer);
+      const png = await renderPng(renderer, currentFormat);
       const blob = await fetch(png).then((response) => response.blob());
-      const file = new File([blob], fileName(currentListing, safeSlideIndex), {
-        type: "image/png",
-      });
+      const file = new File(
+        [blob],
+        fileName(currentListing, safeSlideIndex, posterFormat),
+        { type: "image/png" },
+      );
       if (
         typeof navigator.share === "function" &&
         typeof navigator.canShare === "function" &&
@@ -687,6 +727,16 @@ export function GenerationStudio({
       );
     } catch {
       setShareMessage("Could not copy the app link. Check browser clipboard permissions.");
+    }
+  }
+
+  async function copySocialCaption(platform: keyof ChannelCaptions) {
+    if (!channelCaptions) return;
+    try {
+      await navigator.clipboard.writeText(channelCaptions[platform]);
+      setShareMessage(`${platform === "instagram" ? "Instagram" : "LinkedIn"} caption copied.`);
+    } catch {
+      setShareMessage("Could not copy the caption. Check browser clipboard permissions.");
     }
   }
 
@@ -752,7 +802,7 @@ export function GenerationStudio({
                 type="button"
                 role="menuitem"
                 onClick={() => void downloadPosters("current")}
-                disabled={!currentImage || Boolean(exporting)}
+                disabled={!currentImage || !formatFinalized || Boolean(exporting)}
                 className="w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
                 Current poster
@@ -761,7 +811,7 @@ export function GenerationStudio({
                 type="button"
                 role="menuitem"
                 onClick={() => void downloadPosters("selected")}
-                disabled={selectedPosterCount === 0 || Boolean(exporting)}
+                disabled={selectedPosterCount === 0 || !formatFinalized || Boolean(exporting)}
                 className="w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
                 Selected posters ({selectedPosterCount})
@@ -770,13 +820,15 @@ export function GenerationStudio({
                 type="button"
                 role="menuitem"
                 onClick={() => void downloadPosters("all")}
-                disabled={generatedCount === 0 || Boolean(exporting)}
+                disabled={generatedCount === 0 || !formatFinalized || Boolean(exporting)}
                 className="w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
                 All posters ({generatedCount})
               </button>
               <p className="px-3 pb-1 pt-2 text-[11px] text-slate-500">
-                Each poster downloads as a separate 1080 × 1080 PNG.
+                {formatFinalized
+                  ? `Finalized: ${currentFormat.label} (${currentFormat.width} × ${currentFormat.height}).`
+                  : "Preview a format and finalize it to enable downloads."}
               </p>
             </div>
           ) : null}
@@ -784,7 +836,7 @@ export function GenerationStudio({
         <button
           type="button"
           onClick={() => void shareCurrent()}
-          disabled={!currentImage || Boolean(exporting)}
+          disabled={!currentImage || !formatFinalized || Boolean(exporting)}
           className="inline-flex items-center gap-2 rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
         >
           {exporting === "share" ? (
@@ -1145,7 +1197,7 @@ export function GenerationStudio({
                   ) : (
                     <Sparkles size={15} aria-hidden="true" />
                   )}
-                  Draft fresh copy
+                  Draft fresh copy & captions
                 </button>
               </div>
               <TextEditor
@@ -1216,6 +1268,65 @@ export function GenerationStudio({
               />
             </section>
           ) : null}
+          {channelCaptions ? (
+            <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+              <div>
+                <h2 className="font-bold text-slate-900">Carousel social captions</h2>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  Gemini drafted platform-specific captions with hashtags for the
+                  selected listings. Edit them here, then copy to use when posting.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <TextEditor
+                  label="Instagram"
+                  value={channelCaptions.instagram}
+                  maxLength={2200}
+                  multiline
+                  rows={6}
+                  disabled={runActive || Boolean(exporting)}
+                  onChange={(value) =>
+                    setChannelCaptions((current) =>
+                      current ? { ...current, instagram: value } : current,
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={() => void copySocialCaption("instagram")}
+                  disabled={Boolean(exporting)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Copy size={14} aria-hidden="true" />
+                  Copy Instagram caption
+                </button>
+              </div>
+              <div className="space-y-2">
+                <TextEditor
+                  label="LinkedIn"
+                  value={channelCaptions.linkedin}
+                  maxLength={2200}
+                  multiline
+                  rows={6}
+                  disabled={runActive || Boolean(exporting)}
+                  onChange={(value) =>
+                    setChannelCaptions((current) =>
+                      current ? { ...current, linkedin: value } : current,
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={() => void copySocialCaption("linkedin")}
+                  disabled={Boolean(exporting)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Copy size={14} aria-hidden="true" />
+                  Copy LinkedIn caption
+                </button>
+              </div>
+            </section>
+          ) : null}
         </aside>
 
         <section className="min-w-0 space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
@@ -1268,17 +1379,82 @@ export function GenerationStudio({
             </button>
           </div>
 
+          <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Preview and finalize format</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  Switch formats to preview the current poster. Finalize before
+                  downloading or sharing.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setFormatFinalized((finalized) => !finalized);
+                  setExportError(null);
+                }}
+                disabled={!currentImage || runActive || Boolean(exporting)}
+                className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {formatFinalized ? "Change format" : "Finalize format"}
+              </button>
+            </div>
+            <div
+              role="group"
+              aria-label="Poster output format"
+              className="grid gap-2 sm:grid-cols-3"
+            >
+              {POSTER_FORMAT_IDS.map((format) => {
+                const option = POSTER_FORMATS[format];
+                const selected = posterFormat === format;
+                return (
+                  <button
+                    key={format}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={runActive || Boolean(exporting) || formatFinalized}
+                    onClick={() => {
+                      setPosterFormat(format);
+                      setFormatFinalized(false);
+                      setExportError(null);
+                      setExportMessage(null);
+                    }}
+                    className={`rounded-lg border px-3 py-2 text-left text-xs transition disabled:cursor-not-allowed ${
+                      selected
+                        ? "border-amber-400 bg-amber-100 text-slate-900"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                    }`}
+                  >
+                    <span className="block font-bold">{option.label}</span>
+                    <span className="mt-0.5 block text-[11px] opacity-75">
+                      {option.ratio} · {option.width} × {option.height}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {formatFinalized ? (
+              <p role="status" className="text-xs font-semibold text-emerald-700">
+                {currentFormat.label} finalized for download and sharing.
+              </p>
+            ) : null}
+          </section>
+
           <div
             ref={previewFrameRef}
-            className="mx-auto w-full max-w-[760px] overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
-            style={{ aspectRatio: "1 / 1" }}
+            className="mx-auto w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+            style={{
+              aspectRatio: `${currentFormat.width} / ${currentFormat.height}`,
+              maxWidth: previewMaxWidth,
+            }}
           >
             {currentListing && currentDesign && currentImage ? (
               <div
                 className="origin-top-left"
                 style={{
-                  width: 1080,
-                  height: 1080,
+                  width: currentFormat.width,
+                  height: currentFormat.height,
                   transform: `scale(${previewScale})`,
                 }}
               >
@@ -1287,6 +1463,7 @@ export function GenerationStudio({
                   listing={currentListing}
                   design={currentDesign}
                   imageSource={`data:${currentImage.mimeType};base64,${currentImage.data}`}
+                  format={posterFormat}
                 />
               </div>
             ) : (
@@ -1379,6 +1556,7 @@ export function GenerationStudio({
                           listing={listing}
                           design={design}
                           imageSource={`data:${image.mimeType};base64,${image.data}`}
+                          format="square"
                         />
                       </div>
                     ) : (
@@ -1427,6 +1605,7 @@ export function GenerationStudio({
                 listing={listing}
                 design={design}
                 imageSource={`data:${image.mimeType};base64,${image.data}`}
+                format={posterFormat}
               />
             </div>
           ) : null;
@@ -1599,13 +1778,16 @@ function SelectEditor<T extends string>({
   );
 }
 
-async function renderPng(node: HTMLDivElement): Promise<string> {
+async function renderPng(
+  node: HTMLDivElement,
+  dimensions: { width: number; height: number },
+): Promise<string> {
   await waitForAssets(node);
   const png = await toPng(node, {
-    width: 1080,
-    height: 1080,
-    canvasWidth: 1080,
-    canvasHeight: 1080,
+    width: dimensions.width,
+    height: dimensions.height,
+    canvasWidth: dimensions.width,
+    canvasHeight: dimensions.height,
     pixelRatio: 1,
     cacheBust: true,
     style: {
@@ -1619,12 +1801,14 @@ async function renderPng(node: HTMLDivElement): Promise<string> {
   if (!signature.every((byte, index) => bytes[index] === byte)) {
     throw new Error("The renderer did not produce a valid PNG.");
   }
-  const dimensions = new DataView(bytes.buffer);
+  const pngDimensions = new DataView(bytes.buffer);
   if (
-    dimensions.getUint32(16) !== 1080 ||
-    dimensions.getUint32(20) !== 1080
+    pngDimensions.getUint32(16) !== dimensions.width ||
+    pngDimensions.getUint32(20) !== dimensions.height
   ) {
-    throw new Error("The exported image is not exactly 1080 × 1080 pixels.");
+    throw new Error(
+      `The exported image is not exactly ${dimensions.width} × ${dimensions.height} pixels.`,
+    );
   }
   return png;
 }
@@ -1672,7 +1856,11 @@ async function triggerDownload(dataUrl: string, filename: string): Promise<void>
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
 }
 
-function fileName(listing: Listing, slideIndex: number): string {
+function fileName(
+  listing: Listing,
+  slideIndex: number,
+  format: PosterFormatId,
+): string {
   const slug = listing.id.replace(/[^a-z0-9-]/gi, "-").toLowerCase();
-  return `gofloaters-${slug}-slide-${String(slideIndex + 1).padStart(2, "0")}.png`;
+  return `gofloaters-${slug}-slide-${String(slideIndex + 1).padStart(2, "0")}-${format}.png`;
 }

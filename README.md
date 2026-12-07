@@ -12,19 +12,24 @@ the Gemini API, and client-side PNG rendering.
    Select which listings and photos to use, then finalize the review. Partial
    extraction success is retained; missing data is shown as unavailable.
 3. **Generate and edit posters:** Gemini drafts distinct, concise copy for the
-   selected listings using the GoFloaters voice and an optional tone brief.
-   Nano Banana then generates one square background per selected listing.
+   selected listings using the GoFloaters voice and an optional tone brief. It
+   also drafts editable, platform-specific Instagram and LinkedIn carousel
+   captions with hashtags. Nano Banana then generates one square background per
+   selected listing.
    Generation is sequential, and successful posters remain available if another
    request fails. Edit the headline, caption, CTA, theme, layout, and font
-   without another model request. Explicitly draft fresh copy or regenerate an
-   individual background when desired. Download the current, selected, or all
-   posters as separate 1080 × 1080 PNG files.
+   without another model request. Explicitly draft fresh copy and captions or
+   regenerate an individual background when desired. Preview and finalize a
+   square post (1080 × 1080), portrait carousel slide (1080 × 1350), or story
+   (1080 × 1920) before downloading the current, selected, or all posters as
+   separate PNG files. Copy Instagram and LinkedIn captions independently.
 
 Nano Banana is the only image-generation mode shown in the UI. The Smart Design
 text provider is used internally for copywriting, not as a user-selectable
-mode. A batch uses one Gemini text request plus one paid image request per
-selected listing; explicitly drafting fresh copy uses one additional text
-request. Model pricing and quota depend on the configured Gemini account.
+mode. A batch uses one Gemini text request for poster copy and both social
+captions, plus one paid image request per selected listing; explicitly drafting
+fresh copy and captions uses one additional text request. Model pricing and
+quota depend on the configured Gemini account.
 The official logo, verified listing details and prices are rendered by the
 application as overlays; generated imagery is a background, not a source of
 exact text or listing facts.

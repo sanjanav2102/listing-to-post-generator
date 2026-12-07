@@ -234,9 +234,33 @@ export async function createSmartDesign(
     orderedDesigns.push(design);
   }
 
+  const carouselHashtags = Array.from(
+    new Map(
+      orderedDesigns
+        .flatMap((design) => design.hashtags)
+        .map((hashtag) => [hashtag.toLowerCase(), hashtag]),
+    ).values(),
+  );
+  const captionHashtags = Array.from(
+    new Map(
+      ["#GoFloaters", "#FlexibleWorkspaces", ...carouselHashtags].map(
+        (hashtag) => [hashtag.toLowerCase(), hashtag],
+      ),
+    ).values(),
+  );
+  const verifiedChannelCaptions = {
+    instagram: includeHashtags(
+      parsed.data.channelCaptions.instagram,
+      captionHashtags.slice(0, 5),
+    ),
+    linkedin: includeHashtags(
+      parsed.data.channelCaptions.linkedin,
+      captionHashtags.slice(0, 3),
+    ),
+  };
   const validatedResponse = designCarouselSchema.safeParse({
     designs: orderedDesigns,
-    channelCaptions: parsed.data.channelCaptions,
+    channelCaptions: verifiedChannelCaptions,
   });
   if (!validatedResponse.success) {
     console.warn("[generation] Smart Design mapped response failed Zod validation", {
@@ -436,6 +460,23 @@ function normalizeHashtags(tags: string[]): string[] {
     if (hashtags.length === 12) break;
   }
   return hashtags;
+}
+
+function includeHashtags(caption: string, hashtags: string[]): string {
+  const present = new Set(
+    Array.from(caption.matchAll(/#[\p{L}\d_]+/gu), (match) =>
+      match[0].toLowerCase(),
+    ),
+  );
+  const missing = hashtags.filter(
+    (hashtag) => !present.has(hashtag.toLowerCase()),
+  );
+  if (!missing.length) return caption;
+
+  const suffix = missing.join(" ");
+  const content = caption.trim();
+  const availableLength = Math.max(0, 2200 - suffix.length - 2);
+  return `${content.slice(0, availableLength).trimEnd()}\n\n${suffix}`;
 }
 
 function geminiJsonSchema(schema: z.ZodType): Record<string, unknown> {
