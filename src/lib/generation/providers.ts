@@ -37,7 +37,7 @@ const smartDesignModelResponseSchema = z
           .extend({ listingIndex: z.number().int().min(0).max(3) })
           .strict(),
       )
-      .min(3)
+      .min(1)
       .max(4),
     channelCaptions: designCarouselSchema.shape.channelCaptions,
   })
@@ -163,9 +163,6 @@ export async function createSmartDesign(
         reasons.push("photo_index_mismatch");
       }
     }
-    if (!generatedDesign.hashtags.every((tag) => /^#[\p{L}\d_]+$/u.test(tag))) {
-      reasons.push("invalid_hashtags");
-    }
     if (reasons.length) {
       validationFailures.push({
         designIndex,
@@ -184,7 +181,7 @@ export async function createSmartDesign(
         layout: generatedDesign.layout,
         theme: generatedDesign.theme,
         font: generatedDesign.font,
-        hashtags: generatedDesign.hashtags,
+        hashtags: normalizeHashtags(generatedDesign.hashtags),
       });
       if (mappedDesign.success) {
         designsByIndex.set(listingIndex, mappedDesign.data);
@@ -277,6 +274,7 @@ export async function createAICreative(
   model: string,
   listing: Listing,
   design: PostDesign,
+  preferences?: string,
 ): Promise<AICreativeResponse> {
   if (!listing.photos.length) {
     throw new GenerationError(
@@ -300,7 +298,10 @@ export async function createAICreative(
     interaction = await client.interactions.create({
       model,
       input: [
-        { type: "text", text: buildCreativePrompt(listing, design, photos.length) },
+        {
+          type: "text",
+          text: buildCreativePrompt(listing, design, photos.length, preferences),
+        },
         ...photos.map((photo) => ({
           type: "image" as const,
           data: photo.data,
@@ -419,6 +420,22 @@ async function fetchListingPhotos(
   );
   await Promise.all(workers);
   return results;
+}
+
+function normalizeHashtags(tags: string[]): string[] {
+  const hashtags: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of tags) {
+    const body = tag.trim().replace(/^#+/u, "").replace(/[^\p{L}\d_]/gu, "");
+    if (!body) continue;
+    const hashtag = `#${body}`;
+    const normalized = hashtag.toLowerCase();
+    if (hashtag.length > 80 || seen.has(normalized)) continue;
+    seen.add(normalized);
+    hashtags.push(hashtag);
+    if (hashtags.length === 12) break;
+  }
+  return hashtags;
 }
 
 function geminiJsonSchema(schema: z.ZodType): Record<string, unknown> {

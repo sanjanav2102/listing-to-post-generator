@@ -35,6 +35,9 @@ export const PostPreview = forwardRef<HTMLDivElement, PostPreviewProps>(
         : "var(--font-dm-sans), DM Sans, sans-serif";
     const location = [listing.locality, listing.city].filter(Boolean).join(" · ");
     const amenities = listing.amenities.slice(0, 3);
+    const openingHours = listing.openingHours
+      ? formatOpeningHours(listing.openingHours)
+      : null;
 
     return (
       <div
@@ -176,6 +179,22 @@ export const PostPreview = forwardRef<HTMLDivElement, PostPreviewProps>(
             >
               {design.caption}
             </p>
+            {listing.seats !== null || openingHours ? (
+              <div
+                className="flex flex-wrap items-center gap-x-5 gap-y-1 font-semibold"
+                style={{
+                  color: fullPhoto ? "rgba(255,255,255,.86)" : theme.muted,
+                  fontSize: 17,
+                  lineHeight: 1.3,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {listing.seats !== null ? (
+                  <span>{listing.seats} seats</span>
+                ) : null}
+                {openingHours ? <span>Hours: {openingHours}</span> : null}
+              </div>
+            ) : null}
             {amenities.length ? (
               <div className="flex flex-wrap gap-2">
                 {amenities.map((amenity) => (
@@ -239,3 +258,12 @@ export const PostPreview = forwardRef<HTMLDivElement, PostPreviewProps>(
 );
 
 PostPreview.displayName = "PostPreview";
+
+function formatOpeningHours(value: string): string {
+  return value
+    .replace(/\s*:\s*/g, ":")
+    .replace(/\s+to\s+/gi, "–")
+    .replace(/\s*,\s*/g, " · ")
+    .replace(/\s+/g, " ")
+    .trim();
+}

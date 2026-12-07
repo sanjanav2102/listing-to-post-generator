@@ -123,6 +123,7 @@ export async function POST(request: Request) {
         config.imageModel,
         parsed.data.listing,
         parsed.data.design,
+        parsed.data.preferences,
       );
       return NextResponse.json(result);
     } catch (error) {

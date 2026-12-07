@@ -50,6 +50,10 @@ export interface GenerateErrorResponse {
     code: string;
     message: string;
   };
+  issues?: Array<{
+    path: string;
+    message: string;
+  }>;
   provider?: "smart-design" | "ai-creative";
   model?: string;
   fallbackAvailable?: {

@@ -23,7 +23,6 @@ import {
   designLayoutIds,
   designThemeIds,
 } from "@/lib/brand";
-import { createManualDesign } from "@/lib/generation/manual";
 import { MAX_CREATIVE_REFERENCE_IMAGES } from "@/lib/generation/limits";
 import { PostPreview } from "@/components/post-preview";
 import type { Listing } from "@/types/listing";
@@ -31,6 +30,7 @@ import type {
   AICreativeResponse,
   GenerateErrorResponse,
   PostDesign,
+  SmartDesignResponse,
 } from "@/types/generation";
 
 interface GenerationStudioProps {
@@ -72,6 +72,74 @@ const VALID_IMAGE_MIME_TYPES = new Set([
   "image/webp",
 ]);
 
+async function requestCopyDesigns(
+  listings: Listing[],
+  preferences: string,
+): Promise<PostDesign[]> {
+  const response = await fetch("/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mode: "smart-design",
+      listings,
+      preferences: preferences || undefined,
+    }),
+  });
+  let body: SmartDesignResponse | GenerateErrorResponse;
+  try {
+    body = (await response.json()) as
+      | SmartDesignResponse
+      | GenerateErrorResponse;
+  } catch {
+    throw new Error(
+      `The copywriter returned an unreadable response (HTTP ${response.status}).`,
+    );
+  }
+  if (!response.ok || "error" in body) {
+    throw new Error(
+      "error" in body
+        ? formatGenerateError(body)
+        : `Copy drafting failed (HTTP ${response.status}).`,
+    );
+  }
+  if (body.provider !== "smart-design" || body.designs.length !== listings.length) {
+    throw new Error("The copywriter did not return one design per selected listing.");
+  }
+
+  const listingById = new Map(listings.map((listing) => [listing.id, listing]));
+  const designsById = new Map<string, PostDesign>();
+  for (const design of body.designs) {
+    const listing = listingById.get(design.listingId);
+    if (
+      !listing ||
+      designsById.has(design.listingId) ||
+      (listing.photos.length === 0 && design.selectedPhotoIndex !== -1) ||
+      (listing.photos.length > 0 &&
+        (design.selectedPhotoIndex < 0 ||
+          design.selectedPhotoIndex >= listing.photos.length))
+    ) {
+      throw new Error("The copywriter returned an invalid listing or photo reference.");
+    }
+    designsById.set(design.listingId, design);
+  }
+
+  const orderedDesigns: PostDesign[] = [];
+  for (const listing of listings) {
+    const design = designsById.get(listing.id);
+    if (!design) throw new Error("The copywriter omitted a selected listing.");
+    orderedDesigns.push(design);
+  }
+  return orderedDesigns;
+}
+
+function formatGenerateError(body: GenerateErrorResponse): string {
+  const details = body.issues
+    ?.slice(0, 3)
+    .map((issue) => `${issue.path || "request"}: ${issue.message}`)
+    .join("; ");
+  return details ? `${body.error.message} (${details})` : body.error.message;
+}
+
 export function GenerationStudio({
   listings,
   onBackToReview,
@@ -87,8 +155,11 @@ export function GenerationStudio({
   );
   const [generationStarted, setGenerationStarted] = useState(false);
   const [runActive, setRunActive] = useState(false);
+  const [copyBusy, setCopyBusy] = useState(false);
   const [serviceBlocked, setServiceBlocked] = useState(false);
   const [runMessage, setRunMessage] = useState<string | null>(null);
+  const [copyMessage, setCopyMessage] = useState<string | null>(null);
+  const [creativeBrief, setCreativeBrief] = useState("");
   const [designs, setDesigns] = useState<PostDesign[]>([]);
   const [progress, setProgress] = useState<Record<string, CreativeStatus>>({});
   const [creativeImages, setCreativeImages] = useState<
@@ -261,6 +332,7 @@ export function GenerationStudio({
           mode: "ai-creative",
           listing,
           design,
+          preferences: creativeBrief.trim() || undefined,
         }),
       });
       let body: AICreativeResponse | GenerateErrorResponse;
@@ -277,7 +349,7 @@ export function GenerationStudio({
       if (!response.ok || "error" in body || !("image" in body)) {
         const failure =
           "error" in body
-            ? body.error
+            ? { ...body.error, message: formatGenerateError(body) }
             : {
                 code: "unexpected_response",
                 message: `Nano Banana generation failed (HTTP ${response.status}).`,
@@ -371,29 +443,35 @@ export function GenerationStudio({
       return;
     }
     runLockRef.current = true;
+    setRunActive(true);
+    setCopyBusy(true);
+    setRunMessage(null);
+    setCopyMessage(null);
     const snapshot = selectedListings.map((listing) => ({
       ...listing,
       amenities: [...listing.amenities],
       photos: [...listing.photos],
     }));
-    const initialDesigns = snapshot.map((listing, index) =>
-      createManualDesign(listing, index),
-    );
-    setGenerationSnapshot(snapshot);
-    setSelectedPosterIds(new Set(snapshot.map((listing) => listing.id)));
-    setDesigns(initialDesigns);
-    setGenerationStarted(true);
-    setRunMessage(null);
-    setProgress(
-      Object.fromEntries(
-        snapshot.map((listing) => [listing.id, "queued" as CreativeStatus]),
-      ),
-    );
-    setRunActive(true);
-
+    let imageRequestsStarted = false;
     try {
+      const draftedDesigns = await requestCopyDesigns(
+        snapshot,
+        creativeBrief.trim(),
+      );
+      setGenerationSnapshot(snapshot);
+      setSelectedPosterIds(new Set(snapshot.map((listing) => listing.id)));
+      setDesigns(draftedDesigns);
+      setGenerationStarted(true);
+      setProgress(
+        Object.fromEntries(
+          snapshot.map((listing) => [listing.id, "queued" as CreativeStatus]),
+        ),
+      );
+      setCopyBusy(false);
+
       for (let index = 0; index < snapshot.length; index += 1) {
-        const failure = await generateOne(snapshot[index], initialDesigns[index]);
+        imageRequestsStarted = true;
+        const failure = await generateOne(snapshot[index], draftedDesigns[index]);
         if (failure && STOP_BATCH_ERROR_CODES.has(failure.code)) {
           setRunMessage(
             `${failure.message} No further paid generation requests were sent.`,
@@ -408,7 +486,64 @@ export function GenerationStudio({
           break;
         }
       }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Could not draft GoFloaters copy.";
+      setRunMessage(
+        `${message}${imageRequestsStarted ? "" : " No paid image requests were sent."}`,
+      );
     } finally {
+      setCopyBusy(false);
+      setRunActive(false);
+      runLockRef.current = false;
+    }
+  }
+
+  async function draftCurrentCopy() {
+    if (
+      runLockRef.current ||
+      runActive ||
+      copyBusy ||
+      !currentListing ||
+      !currentDesign
+    ) {
+      return;
+    }
+    runLockRef.current = true;
+    setRunActive(true);
+    setCopyBusy(true);
+    setRunMessage(null);
+    setCopyMessage(null);
+    try {
+      const [draft] = await requestCopyDesigns(
+        [currentListing],
+        creativeBrief.trim(),
+      );
+      if (!draft) throw new Error("The copywriter returned no design.");
+      setDesigns((current) =>
+        current.map((design) =>
+          design.listingId === currentListing.id
+            ? {
+                ...design,
+                headline: draft.headline,
+                caption: draft.caption,
+                cta: draft.cta,
+                hashtags: draft.hashtags,
+              }
+            : design,
+        ),
+      );
+      setCopyMessage(
+        "Fresh copy applied. Your theme, layout, font and selected photo were kept.",
+      );
+    } catch (error) {
+      setRunMessage(
+        error instanceof Error
+          ? error.message
+          : "Could not draft fresh GoFloaters copy.",
+      );
+    } finally {
+      setCopyBusy(false);
       setRunActive(false);
       runLockRef.current = false;
     }
@@ -718,6 +853,38 @@ export function GenerationStudio({
         {selectedPhotoIssue ? (
           <Notice tone="warning" message={selectedPhotoIssue} />
         ) : null}
+        {runMessage ? <Notice tone="error" message={runMessage} /> : null}
+
+        <section className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+          <div>
+            <h2 className="font-bold text-slate-900">Give your posters a GoFloaters voice</h2>
+            <p className="mt-1 text-sm leading-6 text-slate-600">
+              We draft a distinct hook and short caption before generating images.
+              Share a tone or campaign idea, or leave this blank for our friendly,
+              locally aware style.
+            </p>
+          </div>
+          <TextEditor
+            label="Optional tone and creative brief"
+            value={creativeBrief}
+            maxLength={600}
+            multiline
+            rows={3}
+            placeholder="For example: Make it warm, witty and local; celebrate having room for a small team's next big idea."
+            disabled={runActive}
+            onChange={setCreativeBrief}
+          />
+          <p className="text-xs leading-5 text-slate-500">
+            One Gemini text request drafts copy for the selected listings; Nano Banana
+            then makes one paid image per listing. Verified facts, prices and the logo
+            remain controlled by the application.
+          </p>
+          {copyBusy ? (
+            <p role="status" className="text-sm font-semibold text-amber-900">
+              Drafting GoFloaters-style copy. No paid image requests have been made yet.
+            </p>
+          ) : null}
+        </section>
 
         <div className="space-y-4">
           {listings.map((listing) => {
@@ -827,12 +994,12 @@ export function GenerationStudio({
             }
             className="inline-flex items-center gap-2 rounded-lg bg-amber-300 px-5 py-3 text-sm font-extrabold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {checkingCapabilities ? (
+            {checkingCapabilities || copyBusy ? (
               <LoaderCircle size={17} className="animate-spin" aria-hidden="true" />
             ) : (
               <Sparkles size={17} aria-hidden="true" />
             )}
-            Generate all
+            {copyBusy ? "Drafting copy..." : "Generate all"}
           </button>
         </div>
       </div>
@@ -858,6 +1025,14 @@ export function GenerationStudio({
       </header>
 
       {runMessage ? <Notice tone="error" message={runMessage} /> : null}
+      {copyMessage ? (
+        <p
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800"
+        >
+          {copyMessage}
+        </p>
+      ) : null}
       {serviceBlocked ? (
         <Notice
           tone="warning"
@@ -941,10 +1116,43 @@ export function GenerationStudio({
                 )}
                 {currentImage ? "Regenerate active poster" : "Retry active poster"}
               </button>
+              <div className="space-y-2 rounded-xl bg-amber-50 p-3">
+                <TextEditor
+                  label="Tone and creative brief"
+                  value={creativeBrief}
+                  maxLength={600}
+                  multiline
+                  rows={3}
+                  placeholder="Try a warm, witty, locally aware tone."
+                  disabled={runActive}
+                  onChange={(value) => {
+                    setCreativeBrief(value);
+                    setCopyMessage(null);
+                  }}
+                />
+                <p className="text-xs leading-5 text-slate-600">
+                  Used for future background regeneration. Drafting copy only changes
+                  wording when you ask; it keeps your style and photo choices.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void draftCurrentCopy()}
+                  disabled={runActive || copyBusy}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-bold text-slate-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {copyBusy ? (
+                    <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles size={15} aria-hidden="true" />
+                  )}
+                  Draft fresh copy
+                </button>
+              </div>
               <TextEditor
                 label="Headline"
                 value={currentDesign.headline}
                 maxLength={100}
+                disabled={runActive}
                 onChange={(value) => updateCurrentDesign("headline", value)}
               />
               <TextEditor
@@ -952,12 +1160,14 @@ export function GenerationStudio({
                 value={currentDesign.caption}
                 maxLength={500}
                 multiline
+                disabled={runActive}
                 onChange={(value) => updateCurrentDesign("caption", value)}
               />
               <TextEditor
                 label="Call to action"
                 value={currentDesign.cta}
                 maxLength={48}
+                disabled={runActive}
                 onChange={(value) => updateCurrentDesign("cta", value)}
               />
               <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
@@ -977,6 +1187,7 @@ export function GenerationStudio({
                   value: id,
                   label: brand.themes[id].label,
                 }))}
+                disabled={runActive}
                 onChange={(value) =>
                   updateCurrentDesign("theme", value)
                 }
@@ -988,6 +1199,7 @@ export function GenerationStudio({
                   value: id,
                   label: id.replace("-", " "),
                 }))}
+                disabled={runActive}
                 onChange={(value) =>
                   updateCurrentDesign("layout", value)
                 }
@@ -999,6 +1211,7 @@ export function GenerationStudio({
                   value: id,
                   label: id,
                 }))}
+                disabled={runActive}
                 onChange={(value) => updateCurrentDesign("font", value)}
               />
             </section>
@@ -1310,12 +1523,18 @@ function TextEditor({
   value,
   maxLength,
   multiline = false,
+  rows = 4,
+  placeholder,
+  disabled = false,
   onChange,
 }: {
   label: string;
   value: string;
   maxLength: number;
   multiline?: boolean;
+  rows?: number;
+  placeholder?: string;
+  disabled?: boolean;
   onChange: (value: string) => void;
 }) {
   const Component = multiline ? "textarea" : "input";
@@ -1330,9 +1549,11 @@ function TextEditor({
       <Component
         value={value}
         maxLength={maxLength}
-        rows={multiline ? 4 : undefined}
+        rows={multiline ? rows : undefined}
+        placeholder={placeholder}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full resize-y rounded-lg border border-slate-200 px-2.5 py-2 text-sm font-normal text-slate-800 outline-none focus:border-slate-500"
+        className="w-full resize-y rounded-lg border border-slate-200 px-2.5 py-2 text-sm font-normal text-slate-800 outline-none placeholder:text-slate-400 focus:border-slate-500 disabled:bg-slate-50 disabled:text-slate-500"
       />
     </label>
   );
@@ -1342,11 +1563,13 @@ function SelectEditor<T extends string>({
   label,
   value,
   options,
+  disabled = false,
   onChange,
 }: {
   label: string;
   value: T;
   options: Array<{ value: T; label: string }>;
+  disabled?: boolean;
   onChange: (value: T) => void;
 }) {
   return (
@@ -1357,13 +1580,14 @@ function SelectEditor<T extends string>({
       </span>
       <select
         value={value}
+        disabled={disabled}
         onChange={(event) => {
           const option = options.find(
             (item) => item.value === event.target.value,
           );
           if (option) onChange(option.value);
         }}
-        className="max-w-[58%] rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm font-medium capitalize text-slate-800"
+        className="max-w-[58%] rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm font-medium capitalize text-slate-800 disabled:bg-slate-50 disabled:text-slate-500"
       >
         {options.map((option) => (
           <option key={option.value} value={option.value} className="capitalize">

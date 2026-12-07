@@ -28,7 +28,7 @@ export interface DesignTheme {
 export const brand = {
   name: "GoFloaters",
   provisional: true,
-  tone: "Friendly, modern, professional and approachable",
+  tone: "Friendly, modern, professional and approachable; locally aware, concise, upbeat and never pushy",
   colors: {
     primary: "#FFCA5A",
     secondary: "#000000",

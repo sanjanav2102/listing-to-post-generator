@@ -10,7 +10,18 @@ import { normalizePhotoUrl } from "@/lib/extract/photos";
 import { listingKey, parseListingUrl } from "@/lib/extract/safety";
 
 const priceTypeSchema = z
-  .enum(["per day", "per hour", "per week", "per month", "per year"])
+  .enum([
+    "per day",
+    "per hour",
+    "per week",
+    "per month",
+    "per year",
+    "per seat per day",
+    "per seat per hour",
+    "per seat per week",
+    "per seat per month",
+    "per seat per year",
+  ])
   .nullable();
 
 export const postDesignSchema = z
@@ -29,7 +40,7 @@ export const postDesignSchema = z
 
 export const designCarouselSchema = z
   .object({
-    designs: z.array(postDesignSchema).min(3).max(4),
+    designs: z.array(postDesignSchema).min(1).max(4),
     channelCaptions: z
       .object({
         instagram: z.string().min(1).max(2200),
@@ -104,7 +115,7 @@ export const listingInputSchema = z
 const smartRequestSchema = z
   .object({
     mode: z.literal("smart-design"),
-    listings: z.array(listingInputSchema).min(3).max(4),
+    listings: z.array(listingInputSchema).min(1).max(4),
     preferences: z.string().max(600).optional(),
   })
   .strict()
@@ -130,6 +141,7 @@ const creativeRequestSchema = z
     mode: z.literal("ai-creative"),
     listing: listingInputSchema,
     design: postDesignSchema,
+    preferences: z.string().max(600).optional(),
   })
   .strict()
   .superRefine((request, context) => {
